@@ -1,0 +1,6 @@
+{
+  "name": "Vaultly",
+  "description": "Private ledger, people balance tracker, and client-side encrypted document vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

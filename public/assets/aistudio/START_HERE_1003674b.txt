@@ -1,0 +1,30 @@
+VAULTLY HANDOVER
+================
+
+This package contains the Vaultly website code and the Supabase database setup script.
+
+IMPORTANT:
+- Your live Supabase database, users, and uploaded documents are ONLINE in Supabase.
+- They are NOT copied into this ZIP.
+- Do NOT delete your Supabase project if you want to keep the existing users/data.
+- Your live Netlify website is also ONLINE and can remain where it is.
+
+ON THE NEW COMPUTER:
+1. Extract this ZIP.
+2. Open index.html.
+3. Put the SAME Supabase project URL and publishable key into index.html.
+4. Do not use or share a Supabase secret/service-role key.
+5. The same Supabase project means the existing users, expenses, and documents remain available.
+
+FILES:
+- index.html     Website code
+- supabase.sql   Database tables, RLS policies, and Storage policies
+- SETUP.md       Setup notes
+
+The database SQL is a schema/setup script. It does not contain your existing private user data or uploaded files.
+
+ENCRYPTION UPDATE
+=================
+- New document uploads are encrypted in the browser before they reach Supabase Storage.
+- The user's login password derives the document-encryption key. The raw key is not stored in Supabase.
+- If the password used for encrypted documents is permanently lost, those encrypted documents cannot be recovered.

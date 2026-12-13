@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg: #f6f8fc;
+    --panel: #ffffff;
+    --text: #101828;
+    --muted: #667085;
+    --line: #e7ebf3;
+    --accent: #4f46e5;
+    --danger: #d92d20;
+    --good: #079455;
+    --warn: #b54708;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    font-family: 'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    background:
+      radial-gradient(1100px 540px at 6% -10%, #eef2ff 0%, rgba(238, 242, 255, 0) 60%),
+      radial-gradient(900px 500px at 104% -8%, #ecfdf6 0%, rgba(236, 253, 246, 0) 55%),
+      #f6f8fc;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: #c7d2fe;
+  }
+
+  h1, h2, h3 {
+    letter-spacing: -0.02em;
+  }
+
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type='number'] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
