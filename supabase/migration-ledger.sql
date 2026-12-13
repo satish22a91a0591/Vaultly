@@ -41,6 +41,16 @@ alter table public.profiles add column if not exists vault_code text;
 alter table public.profiles add column if not exists display_name text;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
 
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'username'
+  ) then
+    alter table public.profiles alter column username drop not null;
+  end if;
+end $$;
+
 insert into public.profiles (id, vault_code, display_name)
 select
   u.id,
