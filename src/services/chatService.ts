@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { ChatMessage, ChatProfile, VaultUser } from '../types/vaultly';
-import { normalizeVaultCode } from '../utils/vaultId';
+import type { ChatAttachment, ChatMessage, ChatProfile, VaultUser } from '../types/vaultly';
+import { bytesToBase64 } from '../utils/crypto';
+import { isValidVaultCode, normalizeVaultCode } from '../utils/vaultId';
 import { getMigrationHint, getSupabase } from './vaultService';
 
 export interface ChatSessionInfo {
@@ -103,19 +104,19 @@ export const chatApi = {
       if (msgRes.error) throw new Error(getMigrationHint(msgRes.error.message));
 
       const msgs = (msgRes.data || []) as ChatMessage[];
-      const codes = Array.from(
-        new Set(msgs.flatMap((m) => [m.sender_code, m.recipient_code]).filter(Boolean))
+      const userIds = Array.from(
+        new Set(msgs.flatMap((m) => [m.sender_id, m.recipient_id]).filter(Boolean))
       );
 
       const profiles: Record<string, ChatProfile> = {};
-      if (codes.length > 0) {
+      if (userIds.length > 0) {
         const profRes = await sb
           .from('profiles')
           .select('id, vault_code, display_name')
-          .in('vault_code', codes);
+          .in('id', userIds);
         if (!profRes.error && profRes.data) {
           for (const p of profRes.data as ChatProfile[]) {
-            profiles[p.vault_code] = p;
+            profiles[p.id] = p;
           }
         }
       }
@@ -181,11 +182,176 @@ export const chatApi = {
     return data.message as ChatMessage;
   },
 
+  async uploadSharedFile(
+    params: {
+      sender: VaultUser;
+      recipientId: string;
+      fileName: string;
+      mimeType: string;
+      blob: Blob;
+    },
+    token: string | null,
+    useSupabase: boolean
+  ): Promise<ChatAttachment> {
+    const cleanName = params.fileName.trim().slice(0, 120) || 'document';
+    const mime = params.mimeType || params.blob.type || 'application/octet-stream';
+    if (params.blob.size > 10 * 1024 * 1024) {
+      throw new Error('Shared document must be 10 MB or smaller.');
+    }
+
+    if (useSupabase) {
+      const sb = getSupabase();
+      const safeName = cleanName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `${params.sender.id}/shared/${params.recipientId}/${crypto.randomUUID()}-${safeName}`;
+      const up = await sb.storage.from('documents').upload(path, params.blob, {
+        upsert: false,
+        contentType: mime,
+      });
+      if (up.error) throw new Error(up.error.message);
+
+      const signed = await sb.storage
+        .from('documents')
+        .createSignedUrl(path, 60 * 60 * 24 * 30);
+
+      return {
+        name: cleanName,
+        mime,
+        size: params.blob.size,
+        path,
+        url: signed.data?.signedUrl || undefined,
+      };
+    }
+
+    const bytes = new Uint8Array(await params.blob.arrayBuffer());
+    const dataBase64 = bytesToBase64(bytes);
+    const res = await fetch('/api/chat/attachments', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token || ''}`,
+      },
+      body: JSON.stringify({
+        recipientId: params.recipientId,
+        name: cleanName,
+        mime,
+        dataBase64,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not share document.');
+    return data.attachment as ChatAttachment;
+  },
+
+  async downloadSharedFile(
+    attachment: ChatAttachment,
+    token: string | null,
+    useSupabase: boolean
+  ): Promise<Blob> {
+    if (useSupabase) {
+      if (attachment.url) {
+        try {
+          const resp = await fetch(attachment.url);
+          if (resp.ok) {
+            return await resp.blob();
+          }
+        } catch {
+          // Fall back to direct bucket download
+        }
+      }
+      if (attachment.path) {
+        const sb = getSupabase();
+        const dl = await sb.storage.from('documents').download(attachment.path);
+        if (!dl.error && dl.data) return dl.data;
+        throw new Error(dl.error?.message || 'Could not download shared document.');
+      }
+      throw new Error('Shared document link is unavailable.');
+    }
+
+    if (!attachment.id) {
+      throw new Error('Shared document attachment ID is missing.');
+    }
+    const res = await fetch(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`, {
+      headers: { Authorization: `Bearer ${token || ''}` },
+    });
+    if (!res.ok) {
+      throw new Error('Could not download shared document.');
+    }
+    return await res.blob();
+  },
+
+  async updateVaultCode(
+    user: VaultUser,
+    rawCode: string,
+    token: string | null,
+    useSupabase: boolean
+  ): Promise<ChatProfile> {
+    const nextCode = normalizeVaultCode(rawCode);
+    if (!isValidVaultCode(nextCode)) {
+      throw new Error(
+        'Vault ID must be 3–20 letters, numbers, or dashes after VLT- (e.g. VLT-SATISH-91).'
+      );
+    }
+
+    if (useSupabase) {
+      const sb = getSupabase();
+      const conflict = await sb
+        .from('profiles')
+        .select('id')
+        .eq('vault_code', nextCode)
+        .neq('id', user.id)
+        .maybeSingle();
+      if (conflict.error) throw new Error(getMigrationHint(conflict.error.message));
+      if (conflict.data) {
+        throw new Error(`Vault ID ${nextCode} is already taken. Choose another.`);
+      }
+
+      const displayName = user.email.split('@')[0] || 'Vaultly User';
+      const up = await sb
+        .from('profiles')
+        .upsert(
+          {
+            id: user.id,
+            vault_code: nextCode,
+            display_name: displayName,
+          },
+          { onConflict: 'id' }
+        )
+        .select('id, vault_code, display_name')
+        .single();
+
+      if (up.error) {
+        if (/duplicate|unique|23505/i.test(up.error.message)) {
+          throw new Error(`Vault ID ${nextCode} is already taken. Choose another.`);
+        }
+        throw new Error(getMigrationHint(up.error.message));
+      }
+
+      await sb.auth.updateUser({
+        data: { ...(user.user_metadata || {}), vault_code: nextCode },
+      });
+
+      return up.data as ChatProfile;
+    }
+
+    const res = await fetch('/api/chat/profile/vault-code', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token || ''}`,
+      },
+      body: JSON.stringify({ vaultCode: nextCode }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not update Vault ID.');
+    return data.profile as ChatProfile;
+  },
+
   subscribeRealtime(opts: {
     user: VaultUser;
     token: string | null;
     useSupabase: boolean;
     onMessage: (msg: ChatMessage, profiles?: Record<string, ChatProfile>) => void;
+    onProfileUpdate?: (profile: ChatProfile) => void;
     onPresence: (onlineCodes: string[]) => void;
     onReconnect: () => void;
   }): () => void {
@@ -253,6 +419,8 @@ export const chatApi = {
               parsed.message as ChatMessage,
               parsed.profiles as Record<string, ChatProfile> | undefined
             );
+          } else if (parsed.type === 'profile:update' && parsed.profile) {
+            opts.onProfileUpdate?.(parsed.profile as ChatProfile);
           } else if (parsed.type === 'presence:update' && Array.isArray(parsed.onlineCodes)) {
             opts.onPresence(parsed.onlineCodes as string[]);
           }

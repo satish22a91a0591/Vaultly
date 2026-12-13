@@ -164,6 +164,16 @@ create policy "users read own documents"
 on storage.objects for select to authenticated
 using (bucket_id='documents' and (storage.foldername(name))[1]=(select auth.uid()::text));
 
+drop policy if exists "users read shared chat documents" on storage.objects;
+
+create policy "users read shared chat documents"
+on storage.objects for select to authenticated
+using (
+  bucket_id='documents'
+  and (storage.foldername(name))[2]='shared'
+  and (storage.foldername(name))[3]=(select auth.uid()::text)
+);
+
 create policy "users delete own documents"
 on storage.objects for delete to authenticated
 using (bucket_id='documents' and (storage.foldername(name))[1]=(select auth.uid()::text));

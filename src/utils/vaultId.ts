@@ -1,21 +1,40 @@
-import type { ChatConversation, ChatMessage, ChatProfile } from '../types/vaultly';
+import type { ChatAttachment, ChatConversation, ChatMessage, ChatProfile } from '../types/vaultly';
+
+const DOC_MESSAGE_PREFIX = '__VLT_DOC__:';
 
 const CROCKFORD_SAFE = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 export function normalizeVaultCode(input: string): string {
-  const raw = String(input || '')
+  const cleaned = String(input || '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  if (!raw) return '';
-  const body = raw.startsWith('VLT') ? raw.slice(3) : raw;
-  if (body.length !== 8) {
-    return String(input || '').trim().toUpperCase();
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^A-Z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!cleaned) return '';
+
+  let body = cleaned;
+  if (cleaned.startsWith('VLT-')) {
+    body = cleaned.slice(4);
+  } else if (cleaned === 'VLT') {
+    return '';
+  } else if (cleaned.startsWith('VLT') && /^[A-Z0-9]{4,}$/.test(cleaned.slice(3))) {
+    body = cleaned.slice(3);
   }
-  return `VLT-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+
+  body = body.replace(/^-+|-+$/g, '');
+  if (!body) return '';
+
+  if (/^[A-Z0-9]{8}$/.test(body)) {
+    return `VLT-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+  }
+
+  return `VLT-${body}`;
 }
 
 export function isValidVaultCode(code: string): boolean {
-  return /^VLT-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
+  return /^VLT-[A-Z0-9][A-Z0-9-]{1,18}[A-Z0-9]$/.test(code);
 }
 
 export function generateRandomVaultCode(): string {
@@ -63,40 +82,161 @@ export function mergeUniqueMessages(
   );
 }
 
+export function isMessageUnread(
+  msg: ChatMessage,
+  myId: string,
+  lastReadIso?: string
+): boolean {
+  if (msg.sender_id === myId) return false;
+  if (!lastReadIso) return true;
+  return msg.created_at > lastReadIso;
+}
+
+export function countUnreadForPartner(
+  messages: ChatMessage[],
+  myId: string,
+  partnerId: string,
+  lastReadIso?: string
+): number {
+  let count = 0;
+  for (const msg of messages) {
+    const msgPartnerId = msg.sender_id === myId ? msg.recipient_id : msg.sender_id;
+    if (msgPartnerId === partnerId && isMessageUnread(msg, myId, lastReadIso)) {
+      count++;
+    }
+  }
+  return count;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function encodeChatDocumentMessage(
+  attachment: ChatAttachment,
+  caption = ''
+): string {
+  const cleanName = String(attachment.name || 'document').trim().slice(0, 120) || 'document';
+  const cleanMime = String(attachment.mime || 'application/octet-stream').trim().slice(0, 100);
+  const payload: Record<string, unknown> = {
+    v: 1,
+    name: cleanName,
+    mime: cleanMime,
+    size: Math.max(0, Math.round(Number(attachment.size) || 0)),
+  };
+  if (attachment.id) payload.id = attachment.id;
+  if (attachment.path) payload.path = attachment.path;
+  if (attachment.url) payload.url = attachment.url;
+
+  const cleanCaption = String(caption || '').trim();
+  if (cleanCaption) {
+    payload.text = cleanCaption;
+  }
+
+  let serialized = DOC_MESSAGE_PREFIX + JSON.stringify(payload);
+  if (serialized.length > 1990 && cleanCaption) {
+    delete payload.text;
+    const baseLen = (DOC_MESSAGE_PREFIX + JSON.stringify(payload)).length + 12;
+    const allowedTextLen = Math.max(0, 1980 - baseLen);
+    if (allowedTextLen > 0) {
+      payload.text = cleanCaption.slice(0, allowedTextLen);
+    }
+    serialized = DOC_MESSAGE_PREFIX + JSON.stringify(payload);
+  }
+  return serialized;
+}
+
+export function parseChatMessageBody(body: string): {
+  text: string;
+  attachment: ChatAttachment | null;
+} {
+  const raw = String(body || '');
+  if (!raw.startsWith(DOC_MESSAGE_PREFIX)) {
+    return { text: raw, attachment: null };
+  }
+  try {
+    const parsed = JSON.parse(raw.slice(DOC_MESSAGE_PREFIX.length)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.name !== 'string') {
+      return { text: raw, attachment: null };
+    }
+    return {
+      text: typeof parsed.text === 'string' ? parsed.text : '',
+      attachment: {
+        name: parsed.name,
+        mime: typeof parsed.mime === 'string' ? parsed.mime : 'application/octet-stream',
+        size: typeof parsed.size === 'number' ? parsed.size : 0,
+        id: typeof parsed.id === 'string' ? parsed.id : undefined,
+        path: typeof parsed.path === 'string' ? parsed.path : undefined,
+        url: typeof parsed.url === 'string' ? parsed.url : undefined,
+      },
+    };
+  } catch {
+    return { text: raw, attachment: null };
+  }
+}
+
+export function formatMessagePreview(body: string): string {
+  const { text, attachment } = parseChatMessageBody(body);
+  if (!attachment) return text;
+  return text ? `📎 ${attachment.name} — ${text}` : `📎 ${attachment.name}`;
+}
+
 export function groupConversations(
   messages: ChatMessage[],
-  myCode: string,
-  profiles: Record<string, ChatProfile>
+  myId: string,
+  profiles: Record<string, ChatProfile>,
+  lastReadByPartner: Record<string, string> = {}
 ): ChatConversation[] {
+  const byPartnerId = new Map<string, ChatProfile>();
+  for (const profile of Object.values(profiles)) {
+    if (profile?.id) {
+      byPartnerId.set(profile.id, profile);
+    }
+  }
+
   const map = new Map<string, ChatConversation>();
 
   for (const msg of messages) {
-    const partnerCode =
-      msg.sender_code === myCode ? msg.recipient_code : msg.sender_code;
-    if (!partnerCode || partnerCode === myCode) continue;
+    const partnerId = msg.sender_id === myId ? msg.recipient_id : msg.sender_id;
+    if (!partnerId || partnerId === myId) continue;
 
-    const existing = map.get(partnerCode);
-    const partnerProfile = profiles[partnerCode];
+    const fallbackCode = msg.sender_id === partnerId ? msg.sender_code : msg.recipient_code;
+    const partnerProfile =
+      byPartnerId.get(partnerId) || profiles[partnerId] || profiles[fallbackCode];
+
+    const partnerCode = partnerProfile?.vault_code || fallbackCode;
     const displayName =
       partnerProfile?.display_name ||
       partnerProfile?.email?.split('@')[0] ||
       partnerCode;
 
+    const existing = map.get(partnerId);
     if (!existing) {
-      map.set(partnerCode, {
+      map.set(partnerId, {
+        partnerId,
         partnerCode,
         partnerName: displayName,
-        partnerId: partnerProfile?.id || (msg.sender_code === partnerCode ? msg.sender_id : msg.recipient_id),
-        lastMessage: msg.body,
+        lastMessage: formatMessagePreview(msg.body),
         lastMessageAt: msg.created_at,
+        unreadCount: 0,
         messages: [msg],
       });
     } else {
       existing.messages = mergeUniqueMessages(existing.messages, msg);
       const latest = existing.messages[existing.messages.length - 1];
-      existing.lastMessage = latest.body;
+      existing.lastMessage = formatMessagePreview(latest.body);
       existing.lastMessageAt = latest.created_at;
     }
+  }
+
+  for (const convo of map.values()) {
+    const lastReadIso = lastReadByPartner[convo.partnerId];
+    convo.unreadCount = convo.messages.filter((m) =>
+      isMessageUnread(m, myId, lastReadIso)
+    ).length;
   }
 
   return Array.from(map.values()).sort((a, b) =>

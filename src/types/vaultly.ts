@@ -44,6 +44,15 @@ export interface ChatProfile {
   email?: string;
 }
 
+export interface ChatAttachment {
+  name: string;
+  mime: string;
+  size: number;
+  id?: string;
+  path?: string;
+  url?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender_id: string;
@@ -60,6 +69,7 @@ export interface ChatConversation {
   partnerId: string;
   lastMessage: string;
   lastMessageAt: string;
+  unreadCount: number;
   messages: ChatMessage[];
 }
 

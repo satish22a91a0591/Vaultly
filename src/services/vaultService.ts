@@ -374,6 +374,20 @@ export const vaultApi = {
     return buildVaultUser('demo-user', DEMO_DEFAULT_EMAIL, meta);
   },
 
+  saveDemoVaultCode(vaultCode: string): void {
+    const raw = localStorage.getItem(DEMO_STORAGE_META);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      localStorage.setItem(
+        DEMO_STORAGE_META,
+        JSON.stringify({ ...parsed, vault_code: vaultCode })
+      );
+    } catch {
+      // Ignore malformed local demo meta
+    }
+  },
+
   async startLocalUserSession(email: string, password: string): Promise<{
     user: VaultUser;
     keys: VaultKeys;
@@ -404,8 +418,10 @@ export const vaultApi = {
       vault_wrapped_key: wrapped,
       vault_code: vaultCode,
     };
+    const localId =
+      cleanEmail === 'partner@vaultly.app' ? 'partner-user' : `local-${vaultCode}`;
     return {
-      user: buildVaultUser(`local-${vaultCode}`, cleanEmail, meta),
+      user: buildVaultUser(localId, cleanEmail, meta),
       keys: { masterKey, legacyKey: pwKey },
     };
   },

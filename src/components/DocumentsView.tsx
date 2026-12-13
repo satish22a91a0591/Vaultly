@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Download, Eye, KeyRound, Lock, Trash2, Upload } from 'lucide-react';
+import { Download, Eye, KeyRound, Lock, Share2, Trash2, Upload } from 'lucide-react';
 import type { VaultDocument } from '../types/vaultly';
 import { cleanDocumentName } from '../utils/ledger';
 
@@ -10,6 +10,7 @@ interface DocumentsViewProps {
   onUploadFiles: (files: File[]) => void;
   onViewDoc: (doc: VaultDocument) => void;
   onDownloadDoc: (doc: VaultDocument) => void;
+  onShareDoc: (doc: VaultDocument) => void;
   onDeleteDoc: (doc: VaultDocument) => void;
   onOpenChangePassword: () => void;
   onLockVault: () => void;
@@ -22,6 +23,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onUploadFiles,
   onViewDoc,
   onDownloadDoc,
+  onShareDoc,
   onDeleteDoc,
   onOpenChangePassword,
   onLockVault,
@@ -116,7 +118,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 flex-nowrap">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onViewDoc(doc)}
@@ -135,6 +137,16 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     >
                       <Download className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Download</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onShareDoc(doc)}
+                      aria-label={`Share ${displayName}`}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#e0e5ff] bg-[#f8f9ff] text-xs font-bold text-[#4149c8] hover:border-[#c7d2fe] transition cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Share</span>
                     </button>
 
                     <button

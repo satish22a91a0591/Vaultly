@@ -50,20 +50,55 @@ function deriveVaultCode(seed: string): string {
 }
 
 function normalizeVaultCode(input: string): string {
-  const raw = String(input || '')
+  const cleaned = String(input || '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  if (!raw) return '';
-  const body = raw.startsWith('VLT') ? raw.slice(3) : raw;
-  if (body.length !== 8) return String(input || '').trim().toUpperCase();
-  return `VLT-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^A-Z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (!cleaned) return '';
+
+  let body = cleaned;
+  if (cleaned.startsWith('VLT-')) {
+    body = cleaned.slice(4);
+  } else if (cleaned === 'VLT') {
+    return '';
+  } else if (cleaned.startsWith('VLT') && /^[A-Z0-9]{4,}$/.test(cleaned.slice(3))) {
+    body = cleaned.slice(3);
+  }
+
+  body = body.replace(/^-+|-+$/g, '');
+  if (!body) return '';
+
+  if (/^[A-Z0-9]{8}$/.test(body)) {
+    return `VLT-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+  }
+
+  return `VLT-${body}`;
+}
+
+function isValidVaultCode(code: string): boolean {
+  return /^VLT-[A-Z0-9][A-Z0-9-]{1,18}[A-Z0-9]$/.test(code);
+}
+
+interface ServerAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  senderId: string;
+  recipientId: string;
+  data: Buffer;
 }
 
 const profilesByEmail = new Map<string, ServerProfile>();
 const profilesByCode = new Map<string, ServerProfile>();
+const profilesById = new Map<string, ServerProfile>();
 const sessionsByToken = new Map<string, ServerProfile>();
 const messages: ServerChatMessage[] = [];
-const socketsByCode = new Map<string, Set<WebSocket>>();
+const attachmentsById = new Map<string, ServerAttachment>();
+const socketsByUserId = new Map<string, Set<WebSocket>>();
 
 function seedServerProfiles() {
   const demo: ServerProfile = {
@@ -80,8 +115,10 @@ function seedServerProfiles() {
   };
   profilesByEmail.set(demo.email, demo);
   profilesByCode.set(demo.vault_code, demo);
+  profilesById.set(demo.id, demo);
   profilesByEmail.set(partner.email, partner);
   profilesByCode.set(partner.vault_code, partner);
+  profilesById.set(partner.id, partner);
 
   messages.push({
     id: 'seed-msg-1',
@@ -116,13 +153,19 @@ function getOrCreateProfile(email: string, displayName?: string): ServerProfile 
   };
   profilesByEmail.set(cleanEmail, profile);
   profilesByCode.set(code, profile);
+  profilesById.set(profile.id, profile);
   return profile;
 }
 
 function getOnlineCodes(): string[] {
-  return Array.from(socketsByCode.entries())
-    .filter(([, set]) => set.size > 0)
-    .map(([code]) => code);
+  const codes: string[] = [];
+  for (const [userId, set] of socketsByUserId.entries()) {
+    if (set.size > 0) {
+      const profile = profilesById.get(userId);
+      if (profile?.vault_code) codes.push(profile.vault_code);
+    }
+  }
+  return Array.from(new Set(codes));
 }
 
 function broadcastPresence() {
@@ -130,7 +173,7 @@ function broadcastPresence() {
     type: 'presence:update',
     onlineCodes: getOnlineCodes(),
   });
-  for (const set of socketsByCode.values()) {
+  for (const set of socketsByUserId.values()) {
     for (const ws of set) {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(payload);
@@ -139,8 +182,8 @@ function broadcastPresence() {
   }
 }
 
-function sendToUser(vaultCode: string, payloadObj: unknown) {
-  const set = socketsByCode.get(vaultCode);
+function sendToUserId(userId: string, payloadObj: unknown) {
+  const set = socketsByUserId.get(userId);
   if (!set) return;
   const payload = JSON.stringify(payloadObj);
   for (const ws of set) {
@@ -168,7 +211,7 @@ function requireBearerAuth(req: AuthedRequest, res: Response, next: NextFunction
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.post('/api/chat/session', (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -185,8 +228,8 @@ async function startServer() {
 
   app.get('/api/chat/lookup', requireBearerAuth, (req: AuthedRequest, res) => {
     const code = normalizeVaultCode(String(req.query.code || ''));
-    if (!/^VLT-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
-      res.status(400).json({ error: 'Enter a valid Vault ID (e.g. VLT-XXXX-XXXX).' });
+    if (!isValidVaultCode(code)) {
+      res.status(400).json({ error: 'Enter a valid Vault ID (3–20 letters/numbers after VLT-).' });
       return;
     }
     const found = profilesByCode.get(code);
@@ -203,11 +246,119 @@ async function startServer() {
     });
   });
 
+  app.patch('/api/chat/profile/vault-code', requireBearerAuth, (req: AuthedRequest, res) => {
+    const me = req.vaultUser!;
+    const nextCode = normalizeVaultCode(String(req.body?.vaultCode || ''));
+    if (!isValidVaultCode(nextCode)) {
+      res.status(400).json({
+        error: 'Vault ID must be 3–20 letters, numbers, or dashes after VLT- (e.g. VLT-SATISH-91).',
+      });
+      return;
+    }
+
+    const existingOwner = profilesByCode.get(nextCode);
+    if (existingOwner && existingOwner.id !== me.id) {
+      res.status(409).json({ error: `Vault ID ${nextCode} is already taken. Choose another.` });
+      return;
+    }
+
+    const oldCode = me.vault_code;
+    if (oldCode !== nextCode) {
+      profilesByCode.delete(oldCode);
+      me.vault_code = nextCode;
+      profilesByCode.set(nextCode, me);
+
+      for (const m of messages) {
+        if (m.sender_id === me.id) m.sender_code = nextCode;
+        if (m.recipient_id === me.id) m.recipient_code = nextCode;
+      }
+
+      const publicProfile = {
+        id: me.id,
+        vault_code: me.vault_code,
+        display_name: me.display_name,
+      };
+      const updateEvent = JSON.stringify({
+        type: 'profile:update',
+        profile: publicProfile,
+      });
+      for (const set of socketsByUserId.values()) {
+        for (const ws of set) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(updateEvent);
+          }
+        }
+      }
+      broadcastPresence();
+    }
+
+    res.json({
+      profile: {
+        id: me.id,
+        vault_code: me.vault_code,
+        display_name: me.display_name,
+      },
+    });
+  });
+
+  app.post('/api/chat/attachments', requireBearerAuth, (req: AuthedRequest, res) => {
+    const sender = req.vaultUser!;
+    const recipientId = String(req.body?.recipientId || '').trim();
+    const name = String(req.body?.name || 'document').trim().slice(0, 120) || 'document';
+    const mime = String(req.body?.mime || 'application/octet-stream').trim().slice(0, 100);
+    const dataBase64 = String(req.body?.dataBase64 || '');
+
+    if (!recipientId || !profilesById.has(recipientId)) {
+      res.status(400).json({ error: 'Valid recipient is required for document sharing.' });
+      return;
+    }
+    if (!dataBase64) {
+      res.status(400).json({ error: 'File content is required.' });
+      return;
+    }
+
+    const buffer = Buffer.from(dataBase64, 'base64');
+    if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+      res.status(400).json({ error: 'File must be between 1 byte and 10 MB.' });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    attachmentsById.set(id, {
+      id,
+      name,
+      mime,
+      size: buffer.length,
+      senderId: sender.id,
+      recipientId,
+      data: buffer,
+    });
+
+    res.status(201).json({
+      attachment: { id, name, mime, size: buffer.length },
+    });
+  });
+
+  app.get('/api/chat/attachments/:id', requireBearerAuth, (req: AuthedRequest, res) => {
+    const me = req.vaultUser!;
+    const item = attachmentsById.get(String(req.params.id || ''));
+    if (!item) {
+      res.status(404).json({ error: 'Shared document not found.' });
+      return;
+    }
+    if (item.senderId !== me.id && item.recipientId !== me.id) {
+      res.status(403).json({ error: 'Access denied to this shared document.' });
+      return;
+    }
+    res.setHeader('Content-Type', item.mime || 'application/octet-stream');
+    res.setHeader('Content-Length', String(item.data.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(item.data);
+  });
+
   app.get('/api/chat/messages', requireBearerAuth, (req: AuthedRequest, res) => {
     const me = req.vaultUser!;
-    const mine = messages.filter(
-      (m) => m.sender_code === me.vault_code || m.recipient_code === me.vault_code
-    );
+    const mine = messages.filter((m) => m.sender_id === me.id || m.recipient_id === me.id);
 
     const participantProfiles: Record<
       string,
@@ -215,10 +366,10 @@ async function startServer() {
     > = {};
 
     for (const msg of mine) {
-      for (const code of [msg.sender_code, msg.recipient_code]) {
-        const p = profilesByCode.get(code);
+      for (const pid of [msg.sender_id, msg.recipient_id]) {
+        const p = profilesById.get(pid);
         if (p) {
-          participantProfiles[code] = {
+          participantProfiles[p.id] = {
             id: p.id,
             vault_code: p.vault_code,
             display_name: p.display_name,
@@ -239,7 +390,7 @@ async function startServer() {
     const recipientCode = normalizeVaultCode(String(req.body?.recipientCode || ''));
     const body = String(req.body?.body || '').trim();
 
-    if (!/^VLT-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(recipientCode)) {
+    if (!isValidVaultCode(recipientCode)) {
       res.status(400).json({ error: 'Invalid recipient Vault ID.' });
       return;
     }
@@ -272,12 +423,12 @@ async function startServer() {
       type: 'chat:message',
       message: msg,
       profiles: {
-        [sender.vault_code]: {
+        [sender.id]: {
           id: sender.id,
           vault_code: sender.vault_code,
           display_name: sender.display_name,
         },
-        [recipient.vault_code]: {
+        [recipient.id]: {
           id: recipient.id,
           vault_code: recipient.vault_code,
           display_name: recipient.display_name,
@@ -285,8 +436,8 @@ async function startServer() {
       },
     };
 
-    sendToUser(sender.vault_code, eventPayload);
-    sendToUser(recipient.vault_code, eventPayload);
+    sendToUserId(sender.id, eventPayload);
+    sendToUserId(recipient.id, eventPayload);
 
     res.status(201).json({ message: msg });
   });
@@ -312,7 +463,7 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws/chat' });
 
   wss.on('connection', (ws) => {
-    let authedCode: string | null = null;
+    let authedUserId: string | null = null;
 
     ws.on('message', (raw) => {
       try {
@@ -323,12 +474,12 @@ async function startServer() {
             ws.send(JSON.stringify({ type: 'auth:error', error: 'Invalid session token.' }));
             return;
           }
-          authedCode = profile.vault_code;
-          if (!socketsByCode.has(authedCode)) {
-            socketsByCode.set(authedCode, new Set());
+          authedUserId = profile.id;
+          if (!socketsByUserId.has(authedUserId)) {
+            socketsByUserId.set(authedUserId, new Set());
           }
-          socketsByCode.get(authedCode)!.add(ws);
-          ws.send(JSON.stringify({ type: 'auth:ok', vaultCode: authedCode }));
+          socketsByUserId.get(authedUserId)!.add(ws);
+          ws.send(JSON.stringify({ type: 'auth:ok', vaultCode: profile.vault_code }));
           broadcastPresence();
         }
       } catch {
@@ -337,11 +488,11 @@ async function startServer() {
     });
 
     ws.on('close', () => {
-      if (authedCode && socketsByCode.has(authedCode)) {
-        const set = socketsByCode.get(authedCode)!;
+      if (authedUserId && socketsByUserId.has(authedUserId)) {
+        const set = socketsByUserId.get(authedUserId)!;
         set.delete(ws);
         if (set.size === 0) {
-          socketsByCode.delete(authedCode);
+          socketsByUserId.delete(authedUserId);
         }
         broadcastPresence();
       }

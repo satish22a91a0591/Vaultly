@@ -19,6 +19,7 @@ interface SidebarProps {
   userEmail: string;
   vaultCode: string;
   isDemo: boolean;
+  unreadChatCount?: number;
   onClose: () => void;
   onNavigate: (page: PageId) => void;
   onSignOut: () => void;
@@ -43,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userEmail,
   vaultCode,
   isDemo,
+  unreadChatCount = 0,
   onClose,
   onNavigate,
   onSignOut,
@@ -100,6 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <nav className="grid gap-1.5">
             {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active = activePage === id;
+              const badgeCount = id === 'chat' ? unreadChatCount : 0;
               return (
                 <button
                   key={id}
@@ -109,14 +112,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onClose();
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex items-center gap-3 w-full text-left px-3.5 py-3 rounded-xl text-sm font-semibold transition cursor-pointer whitespace-nowrap ${
+                  className={`flex items-center justify-between gap-3 w-full text-left px-3.5 py-3 rounded-xl text-sm transition cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-gradient-to-br from-[#2c3a5e] to-[#22304f] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07),0_10px_24px_-14px_rgba(0,0,0,0.7)]'
-                      : 'text-[#aab4c8] hover:bg-[#1b2740] hover:text-white'
+                      ? 'font-bold bg-gradient-to-br from-[#2c3a5e] to-[#22304f] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07),0_10px_24px_-14px_rgba(0,0,0,0.7)]'
+                      : badgeCount > 0
+                        ? 'font-bold text-white hover:bg-[#1b2740]'
+                        : 'font-semibold text-[#aab4c8] hover:bg-[#1b2740] hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{label}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                  </span>
+                  {badgeCount > 0 && (
+                    <span
+                      aria-label={`${badgeCount} unread`}
+                      className="px-1.5 min-w-[20px] h-5 rounded-md bg-[#4f46e5] text-white text-[11px] font-bold grid place-items-center tabular-nums"
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}

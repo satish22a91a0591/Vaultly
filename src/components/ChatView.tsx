@@ -1,55 +1,141 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, MessageSquare, Send, UserPlus } from 'lucide-react';
-import type { ChatMessage, ChatProfile, VaultUser } from '../types/vaultly';
-import { groupConversations, normalizeVaultCode } from '../utils/vaultId';
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  MailCheck,
+  MessageSquare,
+  Paperclip,
+  Pencil,
+  Send,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type {
+  ChatAttachment,
+  ChatMessage,
+  ChatProfile,
+  VaultDocument,
+  VaultUser,
+} from '../types/vaultly';
+import {
+  formatBytes,
+  groupConversations,
+  isValidVaultCode,
+  normalizeVaultCode,
+  parseChatMessageBody,
+} from '../utils/vaultId';
+import { ShareDocumentModal } from './ShareDocumentModal';
 
 interface ChatViewProps {
   user: VaultUser;
+  docs: VaultDocument[];
   messages: ChatMessage[];
   profiles: Record<string, ChatProfile>;
   onlineCodes: string[];
+  lastReadByPartner: Record<string, string>;
+  initialSelectedPartnerId?: string | null;
   isDemo: boolean;
   chatError?: string | null;
   onLookupPartner: (code: string) => Promise<{ profile?: ChatProfile; error?: string }>;
   onSendMessage: (recipientCode: string, recipientId: string, body: string) => Promise<boolean>;
+  onShareExistingDoc: (
+    doc: VaultDocument,
+    recipientCode: string,
+    recipientId: string,
+    caption: string
+  ) => Promise<boolean>;
+  onShareDeviceFile: (
+    file: File,
+    recipientCode: string,
+    recipientId: string,
+    caption: string
+  ) => Promise<boolean>;
+  onViewAttachment: (attachment: ChatAttachment) => Promise<void>;
+  onDownloadAttachment: (attachment: ChatAttachment) => Promise<void>;
+  onUpdateVaultCode: (newCode: string) => Promise<{ ok: boolean; error?: string }>;
+  onMarkPartnerRead: (partnerId: string, upToIso: string) => void;
+  onMarkPartnerUnread: (partnerId: string) => void;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
   user,
+  docs,
   messages,
   profiles,
   onlineCodes,
+  lastReadByPartner,
+  initialSelectedPartnerId = null,
   isDemo,
   chatError,
   onLookupPartner,
   onSendMessage,
+  onShareExistingDoc,
+  onShareDeviceFile,
+  onViewAttachment,
+  onDownloadAttachment,
+  onUpdateVaultCode,
+  onMarkPartnerRead,
+  onMarkPartnerUnread,
 }) => {
-  const [selectedCode, setSelectedCode] = useState<string | null>(null);
+  const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(
+    initialSelectedPartnerId
+  );
   const [lookupInput, setLookupInput] = useState('');
   const [lookupError, setLookupError] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
+
+  const [editingId, setEditingId] = useState(false);
+  const [editIdInput, setEditIdInput] = useState(user.vault_code);
+  const [editIdError, setEditIdError] = useState('');
+  const [editIdBusy, setEditIdBusy] = useState(false);
+
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [pendingPartner, setPendingPartner] = useState<ChatProfile | null>(null);
+  const initializedSelectionRef = useRef(false);
   const threadEndRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (initialSelectedPartnerId) {
+      initializedSelectionRef.current = true;
+      setSelectedPartnerId(initialSelectedPartnerId);
+    }
+  }, [initialSelectedPartnerId]);
+
   const conversations = useMemo(
-    () => groupConversations(messages, user.vault_code, profiles),
-    [messages, user.vault_code, profiles]
+    () => groupConversations(messages, user.id, profiles, lastReadByPartner),
+    [messages, user.id, profiles, lastReadByPartner]
   );
 
+  // Only auto-open the first conversation on initial render if there are no unread threads waiting.
   useEffect(() => {
-    if (!selectedCode && conversations.length > 0) {
-      setSelectedCode(conversations[0].partnerCode);
+    if (initializedSelectionRef.current) return;
+    if (conversations.length === 0) return;
+    initializedSelectionRef.current = true;
+    const hasUnread = conversations.some((c) => c.unreadCount > 0);
+    if (!hasUnread && !selectedPartnerId) {
+      setSelectedPartnerId(conversations[0].partnerId);
     }
-  }, [selectedCode, conversations]);
+  }, [conversations, selectedPartnerId]);
 
   const activeConversation = useMemo(
-    () => conversations.find((c) => c.partnerCode === selectedCode) || null,
-    [conversations, selectedCode]
+    () => conversations.find((c) => c.partnerId === selectedPartnerId) || null,
+    [conversations, selectedPartnerId]
   );
+
+  // When actively viewing a conversation, mark newly arriving messages in that thread read.
+  useEffect(() => {
+    if (!activeConversation) return;
+    if (activeConversation.unreadCount > 0 && activeConversation.lastMessageAt) {
+      onMarkPartnerRead(activeConversation.partnerId, activeConversation.lastMessageAt);
+    }
+  }, [activeConversation, onMarkPartnerRead]);
 
   const activePartner: ChatProfile | null = useMemo(() => {
     if (activeConversation) {
@@ -59,20 +145,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
         display_name: activeConversation.partnerName,
       };
     }
-    if (pendingPartner && pendingPartner.vault_code === selectedCode) {
+    if (pendingPartner && pendingPartner.id === selectedPartnerId) {
       return pendingPartner;
     }
-    if (selectedCode && profiles[selectedCode]) {
-      return profiles[selectedCode];
+    if (selectedPartnerId && profiles[selectedPartnerId]) {
+      return profiles[selectedPartnerId];
     }
     return null;
-  }, [activeConversation, pendingPartner, selectedCode, profiles]);
+  }, [activeConversation, pendingPartner, selectedPartnerId, profiles]);
 
   const activeMessages = activeConversation?.messages || [];
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [activeMessages.length, selectedCode]);
+  }, [activeMessages.length, selectedPartnerId]);
 
   const handleCopyId = async () => {
     try {
@@ -84,12 +170,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const handleOpenEditId = () => {
+    setEditIdInput(user.vault_code);
+    setEditIdError('');
+    setEditingId(true);
+  };
+
+  const handleSaveEditId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEditIdError('');
+    const normalized = normalizeVaultCode(editIdInput);
+    if (!isValidVaultCode(normalized)) {
+      setEditIdError('Use 3–20 letters, numbers, or dashes after VLT- (e.g. VLT-SATISH-91).');
+      return;
+    }
+    if (normalized === user.vault_code) {
+      setEditingId(false);
+      return;
+    }
+    setEditIdBusy(true);
+    const res = await onUpdateVaultCode(normalized);
+    setEditIdBusy(false);
+    if (!res.ok) {
+      setEditIdError(res.error || 'Could not update Vault ID.');
+      return;
+    }
+    setEditingId(false);
+  };
+
   const handleStartChat = async (e: React.FormEvent) => {
     e.preventDefault();
     setLookupError('');
     const normalized = normalizeVaultCode(lookupInput);
-    if (!normalized) {
-      setLookupError('Enter a Vault ID (e.g. VLT-PART-2002).');
+    if (!normalized || !isValidVaultCode(normalized)) {
+      setLookupError('Enter a valid Vault ID (e.g. VLT-PART-2002).');
       return;
     }
     if (normalized === user.vault_code) {
@@ -107,8 +221,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     setPendingPartner(result.profile);
-    setSelectedCode(result.profile.vault_code);
+    setSelectedPartnerId(result.profile.id);
+    const existing = conversations.find((c) => c.partnerId === result.profile!.id);
+    if (existing && existing.unreadCount > 0) {
+      onMarkPartnerRead(existing.partnerId, existing.lastMessageAt);
+    }
     setLookupInput('');
+  };
+
+  const handleSelectConversation = (partnerId: string, lastMessageAt: string) => {
+    initializedSelectionRef.current = true;
+    setSelectedPartnerId(partnerId);
+    onMarkPartnerRead(partnerId, lastMessageAt);
+  };
+
+  const handleMarkUnread = (partnerId: string) => {
+    initializedSelectionRef.current = true;
+    onMarkPartnerUnread(partnerId);
+    setSelectedPartnerId(null);
   };
 
   const handleSend = async (e: React.FormEvent) => {
@@ -139,12 +269,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     <div className="space-y-4">
       {/* Identity & New Conversation Bar */}
       <div className="bg-white border border-[#edf0f7] rounded-2xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(16,24,40,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
-              Your unique Vault ID
-            </div>
-            <div className="flex items-center gap-2 mt-1">
+        <div className="min-w-0">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
+            Your unique Vault ID
+          </div>
+
+          {!editingId ? (
+            <div className="flex flex-wrap items-center gap-2 mt-1">
               <code className="font-mono-num text-sm sm:text-base font-bold text-[#101828] bg-[#f4f6fb] border border-[#e5e9f2] px-3 py-1 rounded-lg">
                 {user.vault_code}
               </code>
@@ -166,8 +297,67 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={handleOpenEditId}
+                aria-label="Edit your Vault ID"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#e5e9f2] text-xs font-bold text-[#4149c8] bg-[#f8f9ff] hover:border-[#c7d2fe] transition cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Edit ID</span>
+              </button>
             </div>
-          </div>
+          ) : (
+            <form
+              onSubmit={handleSaveEditId}
+              className="mt-1.5 flex flex-wrap items-center gap-2"
+            >
+              <label htmlFor="chat-edit-vault-id" className="sr-only">
+                Custom Vault ID
+              </label>
+              <input
+                id="chat-edit-vault-id"
+                value={editIdInput}
+                onChange={(e) => {
+                  setEditIdInput(e.target.value);
+                  setEditIdError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setEditingId(false);
+                }}
+                maxLength={24}
+                placeholder="e.g. VLT-SATISH-91"
+                className="px-3 py-1.5 bg-[#f9fafc] border border-[#a5b4fc] rounded-lg text-sm text-[#101828] font-mono-num uppercase focus:outline-none focus:bg-white w-52"
+                autoFocus
+              />
+              <button
+                type="submit"
+                disabled={editIdBusy}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#4f46e5] hover:bg-[#4338ca] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{editIdBusy ? 'Saving…' : 'Save'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingId(false);
+                  setEditIdError('');
+                }}
+                aria-label="Cancel editing Vault ID"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#e5e9f2] text-xs font-bold text-[#475467] hover:text-[#101828] cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            </form>
+          )}
+
+          {editIdError && (
+            <p role="alert" className="text-xs font-semibold text-[#d92d20] mt-1.5">
+              {editIdError}
+            </p>
+          )}
         </div>
 
         <form onSubmit={handleStartChat} className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -181,7 +371,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               setLookupInput(e.target.value);
               setLookupError('');
             }}
-            placeholder={isDemo ? 'Enter Vault ID (e.g. VLT-PART-2002)' : 'Enter Vault ID (VLT-XXXX-XXXX)'}
+            placeholder={
+              isDemo ? 'Enter Vault ID (e.g. VLT-PART-2002)' : 'Enter Vault ID (VLT-XXXX-XXXX)'
+            }
             className="px-3.5 py-2 bg-[#f9fafc] border border-[#e5e9f2] rounded-xl text-sm text-[#101828] font-mono-num placeholder:font-sans focus:outline-none focus:bg-white focus:border-[#a5b4fc] w-full sm:w-[295px]"
           />
           <button
@@ -211,7 +403,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Two-Pane Messaging Workspace */}
-      <div className="bg-white border border-[#edf0f7] rounded-2xl shadow-[0_1px_2px_rgba(16,24,40,0.04)] grid grid-cols-1 md:grid-cols-[280px_1fr] min-h-[480px] overflow-hidden">
+      <div className="bg-white border border-[#edf0f7] rounded-2xl shadow-[0_1px_2px_rgba(16,24,40,0.04)] grid grid-cols-1 md:grid-cols-[290px_1fr] min-h-[480px] overflow-hidden">
         {/* Conversation List */}
         <div className="border-b md:border-b-0 md:border-r border-[#edf0f7] flex flex-col">
           <div className="px-4 py-3.5 border-b border-[#edf0f7] flex items-center justify-between">
@@ -222,62 +414,91 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="divide-y divide-[#edf0f7] flex-1 overflow-y-auto">
-            {pendingPartner && !conversations.some((c) => c.partnerCode === pendingPartner.vault_code) && (
-              <button
-                type="button"
-                onClick={() => setSelectedCode(pendingPartner.vault_code)}
-                className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
-                  selectedCode === pendingPartner.vault_code
-                    ? 'bg-[#eef2ff]'
-                    : 'hover:bg-[#fafbff]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-[#101828] truncate">
-                    {pendingPartner.display_name}
-                  </span>
-                  <span className="font-mono-num text-[11px] text-[#4149c8] font-semibold">
-                    {pendingPartner.vault_code}
-                  </span>
-                </div>
-                <div className="text-xs text-[#667085] mt-0.5 truncate">New conversation</div>
-              </button>
-            )}
+            {pendingPartner &&
+              !conversations.some((c) => c.partnerId === pendingPartner.id) && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPartnerId(pendingPartner.id)}
+                  className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
+                    selectedPartnerId === pendingPartner.id
+                      ? 'bg-[#eef2ff]'
+                      : 'hover:bg-[#fafbff]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[#101828] truncate">
+                      {pendingPartner.display_name}
+                    </span>
+                    <span className="font-mono-num text-[11px] text-[#4149c8] font-semibold">
+                      {pendingPartner.vault_code}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#667085] mt-0.5 truncate">New conversation</div>
+                </button>
+              )}
 
             {conversations.length === 0 && !pendingPartner ? (
               <div className="p-6 text-center text-xs text-[#667085] leading-relaxed">
-                No messages yet. Share your Vault ID above or enter another user’s Vault ID to start
-                chatting.
+                No messages yet. Share your Vault ID above or enter another user’s Vault ID to
+                start chatting.
               </div>
             ) : (
               conversations.map((convo) => {
-                const isActive = selectedCode === convo.partnerCode;
+                const isActive = selectedPartnerId === convo.partnerId;
                 const isOnline = onlineCodes.includes(convo.partnerCode);
+                const isUnread = convo.unreadCount > 0;
                 return (
                   <button
-                    key={convo.partnerCode}
+                    key={convo.partnerId}
                     type="button"
-                    onClick={() => setSelectedCode(convo.partnerCode)}
+                    onClick={() => handleSelectConversation(convo.partnerId, convo.lastMessageAt)}
+                    data-unread={isUnread ? 'true' : 'false'}
                     className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
-                      isActive ? 'bg-[#eef2ff]' : 'hover:bg-[#fafbff]'
+                      isActive
+                        ? 'bg-[#eef2ff]'
+                        : isUnread
+                          ? 'bg-[#f5f7ff] hover:bg-[#eef2ff]/80'
+                          : 'hover:bg-[#fafbff]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-[#101828] truncate">
-                        {convo.partnerName}
-                      </span>
                       <span
-                        className={`text-[11px] font-semibold shrink-0 ${
-                          isOnline ? 'text-[#079455]' : 'text-[#667085]'
+                        className={`text-sm truncate ${
+                          isUnread
+                            ? 'font-extrabold text-[#101828]'
+                            : 'font-semibold text-[#101828]'
                         }`}
                       >
-                        {isOnline ? 'Online' : 'Offline'}
+                        {convo.partnerName}
                       </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isUnread && (
+                          <span
+                            aria-label={`${convo.unreadCount} unread messages`}
+                            className="px-1.5 min-w-[20px] h-5 rounded-md bg-[#4f46e5] text-white text-[11px] font-bold grid place-items-center tabular-nums"
+                          >
+                            {convo.unreadCount}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            isOnline ? 'text-[#079455]' : 'text-[#667085]'
+                          }`}
+                        >
+                          {isOnline ? 'Online' : 'Offline'}
+                        </span>
+                      </div>
                     </div>
                     <div className="font-mono-num text-[11px] text-[#4149c8] mt-0.5">
                       {convo.partnerCode}
                     </div>
-                    <div className="text-xs text-[#667085] mt-1 truncate">{convo.lastMessage}</div>
+                    <div
+                      className={`text-xs mt-1 truncate ${
+                        isUnread ? 'font-bold text-[#101828]' : 'font-normal text-[#667085]'
+                      }`}
+                    >
+                      {convo.lastMessage}
+                    </div>
                   </button>
                 );
               })
@@ -290,8 +511,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {activePartner ? (
             <>
               <div className="px-5 py-3.5 border-b border-[#edf0f7] flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-bold text-[#101828]">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#101828] truncate">
                     {activePartner.display_name}
                   </div>
                   <div className="text-xs text-[#667085] flex items-center gap-2 mt-0.5">
@@ -312,6 +533,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </span>
                   </div>
                 </div>
+
+                {activeConversation && activeConversation.messages.some((m) => m.sender_id !== user.id) && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkUnread(activePartner.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#e5e9f2] text-xs font-semibold text-[#475467] hover:text-[#101828] hover:border-[#cfd7e6] transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <MailCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Mark unread</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex-1 p-4 sm:p-5 space-y-3 overflow-y-auto max-h-[420px] bg-[#fafbfe]">
@@ -321,23 +553,84 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 ) : (
                   activeMessages.map((msg) => {
-                    const isMine = msg.sender_code === user.vault_code;
+                    const isMine = msg.sender_id === user.id;
+                    const parsed = parseChatMessageBody(msg.body);
                     return (
                       <div
                         key={msg.id}
                         className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                       >
                         <div
-                          className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words ${
+                          className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words ${
                             isMine
                               ? 'bg-[#4f46e5] text-white rounded-br-sm'
                               : 'bg-white border border-[#e7ebf3] text-[#101828] rounded-bl-sm'
                           }`}
                         >
-                          {msg.body}
+                          {parsed.attachment && (
+                            <div
+                              className={`rounded-xl p-2.5 border ${
+                                isMine
+                                  ? 'bg-white/15 border-white/25 text-white'
+                                  : 'bg-[#f8f9ff] border-[#e0e5ff] text-[#101828]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileText
+                                  className={`w-4 h-4 shrink-0 ${
+                                    isMine ? 'text-white' : 'text-[#4f46e5]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-bold truncate">
+                                    {parsed.attachment.name}
+                                  </div>
+                                  <div
+                                    className={`text-[11px] tabular-nums ${
+                                      isMine ? 'text-white/80' : 'text-[#667085]'
+                                    }`}
+                                  >
+                                    {formatBytes(parsed.attachment.size)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void onViewAttachment(parsed.attachment!)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                                    isMine
+                                      ? 'bg-white text-[#4149c8] hover:bg-[#eef2ff]'
+                                      : 'bg-white border border-[#e0e5ff] text-[#101828] hover:border-[#c7d2fe]'
+                                  }`}
+                                >
+                                  <Eye className="w-3 h-3" aria-hidden="true" />
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onDownloadAttachment(parsed.attachment!)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                                    isMine
+                                      ? 'bg-white/20 text-white hover:bg-white/30'
+                                      : 'bg-white border border-[#e0e5ff] text-[#4149c8] hover:border-[#c7d2fe]'
+                                  }`}
+                                >
+                                  <Download className="w-3 h-3" aria-hidden="true" />
+                                  <span>Download</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {parsed.text && (
+                            <div className={parsed.attachment ? 'mt-2' : ''}>{parsed.text}</div>
+                          )}
                         </div>
                         <span className="text-[11px] text-[#667085] mt-1 px-1 tabular-nums">
-                          {isMine ? 'You' : activePartner.display_name} · {formatTime(msg.created_at)}
+                          {isMine ? 'You' : activePartner.display_name} ·{' '}
+                          {formatTime(msg.created_at)}
                         </span>
                       </div>
                     );
@@ -350,6 +643,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onSubmit={handleSend}
                 className="p-3.5 border-t border-[#edf0f7] bg-white flex items-center gap-2"
               >
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(true)}
+                  aria-label="Share document"
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#e5e9f2] bg-[#f9fafc] hover:bg-[#eef2ff] hover:border-[#c7d2fe] text-xs font-bold text-[#4149c8] transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Paperclip className="w-4 h-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Share doc</span>
+                </button>
                 <label htmlFor="chat-message-input" className="sr-only">
                   Write a message
                 </label>
@@ -362,7 +664,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   }}
                   maxLength={2000}
                   placeholder={`Message ${activePartner.display_name}…`}
-                  className="flex-1 px-3.5 py-2.5 bg-[#f9fafc] border border-[#e5e9f2] rounded-xl text-sm text-[#101828] focus:outline-none focus:bg-white focus:border-[#a5b4fc]"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 bg-[#f9fafc] border border-[#e5e9f2] rounded-xl text-sm text-[#101828] focus:outline-none focus:bg-white focus:border-[#a5b4fc]"
                 />
                 <button
                   type="submit"
@@ -388,13 +690,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
                 <div className="text-sm font-bold text-[#101828]">Select or start a chat</div>
                 <p className="text-xs text-[#667085] mt-1 leading-relaxed">
-                  Enter another user’s Vault ID above to send real-time messages.
+                  Click any conversation on the left or enter another user’s Vault ID above to
+                  send real-time messages.
                 </p>
               </div>
             </div>
           )}
         </div>
       </div>
+
+      <ShareDocumentModal
+        open={shareOpen && Boolean(activePartner)}
+        docs={docs}
+        fixedPartner={activePartner}
+        myVaultCode={user.vault_code}
+        initialCaption={draft}
+        onShareExistingDoc={async (doc, partner, caption) => {
+          const ok = await onShareExistingDoc(doc, partner.vault_code, partner.id, caption);
+          if (ok) setDraft('');
+          return ok;
+        }}
+        onShareDeviceFile={async (file, partner, caption) => {
+          const ok = await onShareDeviceFile(file, partner.vault_code, partner.id, caption);
+          if (ok) setDraft('');
+          return ok;
+        }}
+        onClose={() => setShareOpen(false)}
+      />
     </div>
   );
 };

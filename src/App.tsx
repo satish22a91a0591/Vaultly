@@ -15,6 +15,7 @@ import {
 import { PeopleView } from './components/PeopleView';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar } from './components/Sidebar';
+import { ShareDocumentModal } from './components/ShareDocumentModal';
 import { chatApi } from './services/chatService';
 import {
   isSupabaseConfigured,
@@ -24,6 +25,7 @@ import {
   type VaultKeys,
 } from './services/vaultService';
 import type {
+  ChatAttachment,
   ChatMessage,
   ChatProfile,
   LedgerEntry,
@@ -39,7 +41,11 @@ import {
   formatMoney,
   type NewEntryPayload,
 } from './utils/ledger';
-import { mergeUniqueMessages } from './utils/vaultId';
+import {
+  encodeChatDocumentMessage,
+  groupConversations,
+  mergeUniqueMessages,
+} from './utils/vaultId';
 
 const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
   dashboard: { title: 'Dashboard', subtitle: 'Your financial snapshot' },
@@ -82,6 +88,15 @@ export default function App() {
   const [chatProfiles, setChatProfiles] = useState<Record<string, ChatProfile>>({});
   const [onlineCodes, setOnlineCodes] = useState<string[]>([]);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [lastReadByPartner, setLastReadByPartner] = useState<Record<string, string>>({});
+  const [shareModalDoc, setShareModalDoc] = useState<VaultDocument | null>(null);
+  const [chatTargetPartnerId, setChatTargetPartnerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activePage !== 'chat' && chatTargetPartnerId) {
+      setChatTargetPartnerId(null);
+    }
+  }, [activePage, chatTargetPartnerId]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -208,7 +223,15 @@ export default function App() {
       setChatProfiles({});
       setOnlineCodes([]);
       setChatError(null);
+      setLastReadByPartner({});
       return;
+    }
+
+    try {
+      const savedRead = localStorage.getItem(`vaultly_chat_read_v1_${user.id}`);
+      setLastReadByPartner(savedRead ? (JSON.parse(savedRead) as Record<string, string>) : {});
+    } catch {
+      setLastReadByPartner({});
     }
 
     let cancelled = false;
@@ -221,14 +244,21 @@ export default function App() {
         const session = await chatApi.initSession(user, useSupabase);
         if (cancelled) return;
 
-        const effectiveUser: VaultUser =
+        const nextId = !useSupabase && session.profile.id ? session.profile.id : user.id;
+        const nextCode =
           session.profile.vault_code && session.profile.vault_code !== user.vault_code
+            ? session.profile.vault_code
+            : user.vault_code;
+
+        const effectiveUser: VaultUser =
+          nextId !== user.id || nextCode !== user.vault_code
             ? {
                 ...user,
-                vault_code: session.profile.vault_code,
+                id: nextId,
+                vault_code: nextCode,
                 user_metadata: {
                   ...user.user_metadata,
-                  vault_code: session.profile.vault_code,
+                  vault_code: nextCode,
                 },
               }
             : user;
@@ -245,7 +275,7 @@ export default function App() {
         setChatProfiles((prev) => ({
           ...prev,
           ...initial.profiles,
-          [effectiveUser.vault_code]: session.profile,
+          [effectiveUser.id]: session.profile,
         }));
         setOnlineCodes(initial.onlineCodes);
 
@@ -258,6 +288,12 @@ export default function App() {
             if (incomingProfiles) {
               setChatProfiles((prev) => ({ ...prev, ...incomingProfiles }));
             }
+          },
+          onProfileUpdate: (updatedProfile) => {
+            setChatProfiles((prev) => ({
+              ...prev,
+              [updatedProfile.id]: updatedProfile,
+            }));
           },
           onPresence: (codes) => {
             setOnlineCodes(codes);
@@ -337,6 +373,7 @@ export default function App() {
     setChatProfiles({});
     setOnlineCodes([]);
     setChatError(null);
+    setLastReadByPartner({});
     setPersonFilter(null);
     setAcctFilter(false);
     setActivePage('dashboard');
@@ -349,7 +386,7 @@ export default function App() {
     const useSupabase = isSupabaseConfigured && !isDemo;
     try {
       const profile = await chatApi.lookupByCode(code, chatToken, useSupabase);
-      setChatProfiles((prev) => ({ ...prev, [profile.vault_code]: profile }));
+      setChatProfiles((prev) => ({ ...prev, [profile.id]: profile }));
       return { profile };
     } catch (err) {
       return {
@@ -357,6 +394,80 @@ export default function App() {
       };
     }
   };
+
+  const handleUpdateVaultCode = async (
+    newCode: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!user) return { ok: false, error: 'Please sign in first.' };
+    const useSupabase = isSupabaseConfigured && !isDemo;
+    try {
+      const updated = await chatApi.updateVaultCode(user, newCode, chatToken, useSupabase);
+      if (isDemo) {
+        vaultApi.saveDemoVaultCode(updated.vault_code);
+      }
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              vault_code: updated.vault_code,
+              user_metadata: {
+                ...prev.user_metadata,
+                vault_code: updated.vault_code,
+              },
+            }
+          : prev
+      );
+      setChatProfiles((prev) => ({ ...prev, [updated.id]: updated }));
+      showToast(`Vault ID updated to ${updated.vault_code}.`);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not update Vault ID.',
+      };
+    }
+  };
+
+  const handleMarkPartnerRead = useCallback(
+    (partnerId: string, upToIso: string) => {
+      if (!user) return;
+      setLastReadByPartner((prev) => {
+        if (prev[partnerId] && prev[partnerId] >= upToIso) {
+          return prev;
+        }
+        const next = { ...prev, [partnerId]: upToIso };
+        try {
+          localStorage.setItem(`vaultly_chat_read_v1_${user.id}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota issues
+        }
+        return next;
+      });
+    },
+    [user]
+  );
+
+  const handleMarkPartnerUnread = useCallback(
+    (partnerId: string) => {
+      if (!user) return;
+      const incoming = chatMessages.filter(
+        (m) => m.sender_id === partnerId && m.recipient_id === user.id
+      );
+      if (incoming.length === 0) return;
+      const latestIncoming = incoming[incoming.length - 1];
+      const beforeLatest = new Date(Date.parse(latestIncoming.created_at) - 1).toISOString();
+      setLastReadByPartner((prev) => {
+        const next = { ...prev, [partnerId]: beforeLatest };
+        try {
+          localStorage.setItem(`vaultly_chat_read_v1_${user.id}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota issues
+        }
+        return next;
+      });
+    },
+    [user, chatMessages]
+  );
 
   const handleSendMessage = async (
     recipientCode: string,
@@ -381,6 +492,153 @@ export default function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to send message.', 'error');
       return false;
+    }
+  };
+
+  const handleShareExistingDocToChat = async (
+    doc: VaultDocument,
+    recipientCode: string,
+    recipientId: string,
+    caption: string
+  ): Promise<boolean> => {
+    if (!user) return false;
+    const keys = await ensureVaultKeys();
+    if (!keys) return false;
+    const useSupabase = isSupabaseConfigured && !isDemo;
+
+    try {
+      const plain = await vaultApi.downloadAndDecrypt(doc.path, keys, isDemo);
+      const cleanName = cleanDocumentName(doc.name) || 'document';
+      const mimeType = getDownloadMimeType(doc.name);
+      const typedBlob = new Blob([await plain.arrayBuffer()], { type: mimeType });
+
+      const attachment = await chatApi.uploadSharedFile(
+        {
+          sender: user,
+          recipientId,
+          fileName: cleanName,
+          mimeType,
+          blob: typedBlob,
+        },
+        chatToken,
+        useSupabase
+      );
+
+      const encoded = encodeChatDocumentMessage(attachment, caption);
+      const saved = await chatApi.sendMessage(
+        {
+          sender: user,
+          recipientCode,
+          recipientId,
+          body: encoded,
+        },
+        chatToken,
+        useSupabase
+      );
+      setChatMessages((prev) => mergeUniqueMessages(prev, saved));
+      showToast(`Shared ${cleanName}.`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not share document.', 'error');
+      return false;
+    }
+  };
+
+  const handleShareDeviceFileToChat = async (
+    file: File,
+    recipientCode: string,
+    recipientId: string,
+    caption: string
+  ): Promise<boolean> => {
+    if (!user) return false;
+    const useSupabase = isSupabaseConfigured && !isDemo;
+    try {
+      const mimeType = file.type || getDownloadMimeType(file.name);
+      const attachment = await chatApi.uploadSharedFile(
+        {
+          sender: user,
+          recipientId,
+          fileName: file.name,
+          mimeType,
+          blob: file,
+        },
+        chatToken,
+        useSupabase
+      );
+      const encoded = encodeChatDocumentMessage(attachment, caption);
+      const saved = await chatApi.sendMessage(
+        {
+          sender: user,
+          recipientCode,
+          recipientId,
+          body: encoded,
+        },
+        chatToken,
+        useSupabase
+      );
+      setChatMessages((prev) => mergeUniqueMessages(prev, saved));
+      showToast(`Shared ${file.name}.`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not share file.', 'error');
+      return false;
+    }
+  };
+
+  const handleViewChatAttachment = async (attachment: ChatAttachment) => {
+    const safeMime =
+      getPreviewMimeType(attachment.name) ||
+      (attachment.mime &&
+      attachment.mime !== 'image/svg+xml' &&
+      attachment.mime !== 'text/html' &&
+      (attachment.mime.startsWith('image/') ||
+        attachment.mime === 'application/pdf' ||
+        attachment.mime.startsWith('text/'))
+        ? attachment.mime
+        : null);
+
+    if (!safeMime) {
+      showToast('This file type cannot be previewed — use Download instead.');
+      return;
+    }
+
+    const useSupabase = isSupabaseConfigured && !isDemo;
+    try {
+      const blob = await chatApi.downloadSharedFile(attachment, chatToken, useSupabase);
+      const typed = new Blob([await blob.arrayBuffer()], { type: safeMime });
+      closePreview();
+      const url = URL.createObjectURL(typed);
+      const isFrame = safeMime === 'application/pdf' || safeMime.startsWith('text/');
+      setPreview({
+        url,
+        kind: isFrame ? 'frame' : 'image',
+        title: attachment.name,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not open shared document.', 'error');
+    }
+  };
+
+  const handleDownloadChatAttachment = async (attachment: ChatAttachment) => {
+    const useSupabase = isSupabaseConfigured && !isDemo;
+    try {
+      const blob = await chatApi.downloadSharedFile(attachment, chatToken, useSupabase);
+      const typed = new Blob([await blob.arrayBuffer()], {
+        type: attachment.mime || getDownloadMimeType(attachment.name),
+      });
+      const url = URL.createObjectURL(typed);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = attachment.name || 'document';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not download shared document.',
+        'error'
+      );
     }
   };
 
@@ -641,6 +899,34 @@ export default function App() {
 
   const stats = useMemo(() => computeStats(entries), [entries]);
   const peopleData = useMemo(() => computePeopleData(entries), [entries]);
+  const chatConversations = useMemo(
+    () =>
+      user
+        ? groupConversations(chatMessages, user.id, chatProfiles, lastReadByPartner)
+        : [],
+    [user, chatMessages, chatProfiles, lastReadByPartner]
+  );
+  const totalUnreadChat = useMemo(
+    () => chatConversations.reduce((sum, c) => sum + c.unreadCount, 0),
+    [chatConversations]
+  );
+  const knownPartners = useMemo(() => {
+    if (!user) return [];
+    const seen = new Map<string, ChatProfile>();
+    for (const c of chatConversations) {
+      seen.set(c.partnerId, {
+        id: c.partnerId,
+        vault_code: c.partnerCode,
+        display_name: c.partnerName,
+      });
+    }
+    for (const p of Object.values(chatProfiles)) {
+      if (p?.id && p.id !== user.id && !seen.has(p.id)) {
+        seen.set(p.id, p);
+      }
+    }
+    return Array.from(seen.values());
+  }, [user, chatConversations, chatProfiles]);
 
   if (booting) {
     return (
@@ -664,6 +950,7 @@ export default function App() {
         userEmail={user.email}
         vaultCode={user.vault_code}
         isDemo={isDemo}
+        unreadChatCount={totalUnreadChat}
         onClose={() => setMenuOpen(false)}
         onNavigate={(page) => setActivePage(page)}
         onSignOut={() => void handleSignOut()}
@@ -676,9 +963,17 @@ export default function App() {
               type="button"
               onClick={() => setMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="w-11 h-11 min-w-[44px] grid place-items-center rounded-xl bg-white border border-[#e7ebf3] text-[#101828] hover:border-[#d5dcec] shadow-xs cursor-pointer"
+              className="relative w-11 h-11 min-w-[44px] grid place-items-center rounded-xl bg-white border border-[#e7ebf3] text-[#101828] hover:border-[#d5dcec] shadow-xs cursor-pointer"
             >
               <Menu className="w-5 h-5" aria-hidden="true" />
+              {totalUnreadChat > 0 && (
+                <span
+                  aria-label={`${totalUnreadChat} unread chat messages`}
+                  className="absolute -top-1.5 -right-1.5 px-1.5 min-w-[18px] h-[18px] rounded-md bg-[#4f46e5] text-white text-[10px] font-bold grid place-items-center tabular-nums shadow-xs"
+                >
+                  {totalUnreadChat}
+                </span>
+              )}
             </button>
             <div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-[#101828] tracking-tight">
@@ -768,6 +1063,7 @@ export default function App() {
             onUploadFiles={(files) => void handleUploadDocuments(files)}
             onViewDoc={(doc) => void handleViewDoc(doc)}
             onDownloadDoc={(doc) => void handleDownloadDoc(doc)}
+            onShareDoc={(doc) => setShareModalDoc(doc)}
             onDeleteDoc={handleDeleteDoc}
             onOpenChangePassword={async () => {
               const keys = await ensureVaultKeys();
@@ -786,16 +1082,64 @@ export default function App() {
         {activePage === 'chat' && (
           <ChatView
             user={user}
+            docs={docs}
             messages={chatMessages}
             profiles={chatProfiles}
             onlineCodes={onlineCodes}
+            lastReadByPartner={lastReadByPartner}
+            initialSelectedPartnerId={chatTargetPartnerId}
             isDemo={isDemo}
             chatError={chatError}
             onLookupPartner={handleLookupPartner}
             onSendMessage={handleSendMessage}
+            onShareExistingDoc={handleShareExistingDocToChat}
+            onShareDeviceFile={handleShareDeviceFileToChat}
+            onViewAttachment={handleViewChatAttachment}
+            onDownloadAttachment={handleDownloadChatAttachment}
+            onUpdateVaultCode={handleUpdateVaultCode}
+            onMarkPartnerRead={handleMarkPartnerRead}
+            onMarkPartnerUnread={handleMarkPartnerUnread}
           />
         )}
       </main>
+
+      <ShareDocumentModal
+        open={Boolean(shareModalDoc)}
+        docs={docs}
+        initialDoc={shareModalDoc}
+        knownPartners={knownPartners}
+        myVaultCode={user.vault_code}
+        onLookupPartner={handleLookupPartner}
+        onShareExistingDoc={async (doc, partner, caption) => {
+          const ok = await handleShareExistingDocToChat(
+            doc,
+            partner.vault_code,
+            partner.id,
+            caption
+          );
+          if (ok) {
+            setChatProfiles((prev) => ({ ...prev, [partner.id]: partner }));
+            setChatTargetPartnerId(partner.id);
+            setActivePage('chat');
+          }
+          return ok;
+        }}
+        onShareDeviceFile={async (file, partner, caption) => {
+          const ok = await handleShareDeviceFileToChat(
+            file,
+            partner.vault_code,
+            partner.id,
+            caption
+          );
+          if (ok) {
+            setChatProfiles((prev) => ({ ...prev, [partner.id]: partner }));
+            setChatTargetPartnerId(partner.id);
+            setActivePage('chat');
+          }
+          return ok;
+        }}
+        onClose={() => setShareModalDoc(null)}
+      />
 
       <UnlockModal
         open={unlockModalOpen}

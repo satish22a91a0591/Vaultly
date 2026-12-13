@@ -112,3 +112,13 @@ begin
     alter publication supabase_realtime add table public.chat_messages;
   end if;
 end $$;
+
+drop policy if exists "users read shared chat documents" on storage.objects;
+
+create policy "users read shared chat documents"
+on storage.objects for select to authenticated
+using (
+  bucket_id='documents'
+  and (storage.foldername(name))[2]='shared'
+  and (storage.foldername(name))[3]=(select auth.uid()::text)
+);
