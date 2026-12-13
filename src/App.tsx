@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, Plus } from 'lucide-react';
 import { AuthView } from './components/AuthView';
+import { Avatar } from './components/Avatar';
 import { ChatView } from './components/ChatView';
 import { DashboardView } from './components/DashboardView';
 import { DocumentsView } from './components/DocumentsView';
@@ -13,6 +14,7 @@ import {
   type ConfirmDialogState,
 } from './components/Modals';
 import { PeopleView } from './components/PeopleView';
+import { ProfileModal } from './components/ProfileModal';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar } from './components/Sidebar';
 import { ShareDocumentModal } from './components/ShareDocumentModal';
@@ -91,6 +93,8 @@ export default function App() {
   const [lastReadByPartner, setLastReadByPartner] = useState<Record<string, string>>({});
   const [shareModalDoc, setShareModalDoc] = useState<VaultDocument | null>(null);
   const [chatTargetPartnerId, setChatTargetPartnerId] = useState<string | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [requireProfileName, setRequireProfileName] = useState(false);
 
   useEffect(() => {
     if (activePage !== 'chat' && chatTargetPartnerId) {
@@ -160,6 +164,10 @@ export default function App() {
       if (initialUser) {
         setUser(initialUser);
         setIsDemo(demo);
+        if (!demo && !initialUser.user_metadata?.display_name) {
+          setRequireProfileName(true);
+          setProfileModalOpen(true);
+        }
         await refreshData(demo);
       }
       setBooting(false);
@@ -249,16 +257,28 @@ export default function App() {
           session.profile.vault_code && session.profile.vault_code !== user.vault_code
             ? session.profile.vault_code
             : user.vault_code;
+        const nextDisplayName = session.profile.display_name || user.display_name;
+        const nextAvatar =
+          session.profile.avatar_url !== undefined
+            ? session.profile.avatar_url
+            : user.avatar_url ?? null;
 
         const effectiveUser: VaultUser =
-          nextId !== user.id || nextCode !== user.vault_code
+          nextId !== user.id ||
+          nextCode !== user.vault_code ||
+          nextDisplayName !== user.display_name ||
+          nextAvatar !== (user.avatar_url ?? null)
             ? {
                 ...user,
                 id: nextId,
                 vault_code: nextCode,
+                display_name: nextDisplayName,
+                avatar_url: nextAvatar,
                 user_metadata: {
                   ...user.user_metadata,
                   vault_code: nextCode,
+                  display_name: nextDisplayName,
+                  avatar_url: nextAvatar,
                 },
               }
             : user;
@@ -294,6 +314,22 @@ export default function App() {
               ...prev,
               [updatedProfile.id]: updatedProfile,
             }));
+            setUser((prev) =>
+              prev && prev.id === updatedProfile.id
+                ? {
+                    ...prev,
+                    vault_code: updatedProfile.vault_code,
+                    display_name: updatedProfile.display_name,
+                    avatar_url: updatedProfile.avatar_url ?? null,
+                    user_metadata: {
+                      ...prev.user_metadata,
+                      vault_code: updatedProfile.vault_code,
+                      display_name: updatedProfile.display_name,
+                      avatar_url: updatedProfile.avatar_url ?? null,
+                    },
+                  }
+                : prev
+            );
           },
           onPresence: (codes) => {
             setOnlineCodes(codes);
@@ -328,18 +364,22 @@ export default function App() {
   const handleSignIn = async (
     email: string,
     password: string,
-    isSignUp: boolean
+    isSignUp: boolean,
+    fullName?: string,
+    avatarUrl?: string | null
   ): Promise<string | null> => {
     if (!isSupabaseConfigured) {
-      const localRes = await vaultApi.startLocalUserSession(email, password);
+      const localRes = await vaultApi.startLocalUserSession(email, password, fullName, avatarUrl);
       setIsDemo(true);
       setVaultKeys(localRes.keys);
       setUser(localRes.user);
+      setRequireProfileName(false);
+      setProfileModalOpen(false);
       await refreshData(true);
       return null;
     }
 
-    const res = await vaultApi.signIn(email, password, isSignUp);
+    const res = await vaultApi.signIn(email, password, isSignUp, fullName, avatarUrl);
     if (res.error) return res.error;
     if (res.notice) return res.notice;
     if (!res.user) return 'Unable to sign in.';
@@ -356,6 +396,13 @@ export default function App() {
     setIsDemo(false);
     setVaultKeys(unlocked.keys);
     setUser(nextUser);
+    if (!nextUser.user_metadata?.display_name) {
+      setRequireProfileName(true);
+      setProfileModalOpen(true);
+    } else {
+      setRequireProfileName(false);
+      setProfileModalOpen(false);
+    }
     await refreshData(false);
     return null;
   };
@@ -374,6 +421,8 @@ export default function App() {
     setOnlineCodes([]);
     setChatError(null);
     setLastReadByPartner({});
+    setProfileModalOpen(false);
+    setRequireProfileName(false);
     setPersonFilter(null);
     setAcctFilter(false);
     setActivePage('dashboard');
@@ -425,6 +474,45 @@ export default function App() {
         ok: false,
         error: err instanceof Error ? err.message : 'Could not update Vault ID.',
       };
+    }
+  };
+
+  const handleSaveProfile = async (
+    displayName: string,
+    avatarUrl: string | null
+  ): Promise<string | null> => {
+    if (!user) return 'Please sign in first.';
+    const useSupabase = isSupabaseConfigured && !isDemo;
+    try {
+      const updated = await chatApi.updateProfile(
+        user,
+        { displayName, avatarUrl },
+        chatToken,
+        useSupabase
+      );
+      if (isDemo) {
+        vaultApi.saveDemoProfile(updated.display_name, updated.avatar_url ?? null);
+      }
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              display_name: updated.display_name,
+              avatar_url: updated.avatar_url ?? null,
+              user_metadata: {
+                ...prev.user_metadata,
+                display_name: updated.display_name,
+                avatar_url: updated.avatar_url ?? null,
+              },
+            }
+          : prev
+      );
+      setChatProfiles((prev) => ({ ...prev, [updated.id]: updated }));
+      setRequireProfileName(false);
+      showToast('Profile updated.');
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not update profile.';
     }
   };
 
@@ -918,6 +1006,7 @@ export default function App() {
         id: c.partnerId,
         vault_code: c.partnerCode,
         display_name: c.partnerName,
+        avatar_url: c.partnerAvatar ?? null,
       });
     }
     for (const p of Object.values(chatProfiles)) {
@@ -947,12 +1036,18 @@ export default function App() {
       <Sidebar
         open={menuOpen}
         activePage={activePage}
+        displayName={user.display_name}
+        avatarUrl={user.avatar_url}
         userEmail={user.email}
         vaultCode={user.vault_code}
         isDemo={isDemo}
         unreadChatCount={totalUnreadChat}
         onClose={() => setMenuOpen(false)}
         onNavigate={(page) => setActivePage(page)}
+        onOpenProfile={() => {
+          setRequireProfileName(false);
+          setProfileModalOpen(true);
+        }}
         onSignOut={() => void handleSignOut()}
       />
 
@@ -1006,6 +1101,21 @@ export default function App() {
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Add entry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRequireProfileName(false);
+                setProfileModalOpen(true);
+              }}
+              aria-label="Edit profile"
+              title={`${user.display_name} — Edit profile`}
+              className="inline-flex items-center gap-2 p-1 md:pr-2.5 rounded-full bg-white border border-[#e7ebf3] hover:border-[#cfd7e6] transition cursor-pointer shrink-0"
+            >
+              <Avatar name={user.display_name || user.email} src={user.avatar_url} size="sm" />
+              <span className="hidden md:inline text-xs font-bold text-[#101828] max-w-[110px] truncate">
+                {user.display_name}
+              </span>
             </button>
           </div>
         </header>
@@ -1097,6 +1207,10 @@ export default function App() {
             onViewAttachment={handleViewChatAttachment}
             onDownloadAttachment={handleDownloadChatAttachment}
             onUpdateVaultCode={handleUpdateVaultCode}
+            onOpenProfile={() => {
+              setRequireProfileName(false);
+              setProfileModalOpen(true);
+            }}
             onMarkPartnerRead={handleMarkPartnerRead}
             onMarkPartnerUnread={handleMarkPartnerUnread}
           />
@@ -1156,6 +1270,16 @@ export default function App() {
         open={changePwOpen}
         onSave={handleRotatePassword}
         onClose={() => setChangePwOpen(false)}
+      />
+
+      <ProfileModal
+        open={profileModalOpen}
+        initialName={user.display_name}
+        initialAvatar={user.avatar_url ?? null}
+        userEmail={user.email}
+        requireName={requireProfileName}
+        onSave={handleSaveProfile}
+        onClose={() => setProfileModalOpen(false)}
       />
 
       {toast && (

@@ -8,12 +8,14 @@ import {
   formatBytes,
   formatMessagePreview,
   generateRandomVaultCode,
+  getInitials,
   groupConversations,
   isMessageUnread,
   isValidVaultCode,
   mergeUniqueMessages,
   normalizeVaultCode,
   parseChatMessageBody,
+  validateProfileName,
 } from './vaultId';
 
 test('normalizeVaultCode and isValidVaultCode handle standard and custom editable IDs', () => {
@@ -174,4 +176,16 @@ test('encodeChatDocumentMessage and parseChatMessageBody handle attachments and 
   assert.equal(formatBytes(512), '512 B');
   assert.equal(formatBytes(2048), '2.0 KB');
   assert.equal(formatBytes(2 * 1024 * 1024), '2.0 MB');
+});
+
+test('validateProfileName and getInitials enforce required names and clean initials', () => {
+  assert.equal(validateProfileName('').ok, false);
+  assert.equal(validateProfileName('A').ok, false);
+  assert.equal(validateProfileName('   Satish   Kumar  ').value, 'Satish Kumar');
+  assert.equal(validateProfileName('   Satish   Kumar  ').ok, true);
+  assert.equal(validateProfileName('X'.repeat(61)).ok, false);
+
+  assert.equal(getInitials('Satish Kumar'), 'SK');
+  assert.equal(getInitials('Ananya'), 'AN');
+  assert.equal(getInitials(''), 'V');
 });

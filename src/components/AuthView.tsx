@@ -2,28 +2,43 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
+  Camera,
   FileLock2,
   KeyRound,
   Lock,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../services/vaultService';
+import { processAvatarFile } from '../utils/avatar';
+import { validateProfileName } from '../utils/vaultId';
+import { Avatar } from './Avatar';
 
 interface AuthViewProps {
-  onSignIn: (email: string, password: string, isSignUp: boolean) => Promise<string | null>;
+  onSignIn: (
+    email: string,
+    password: string,
+    isSignUp: boolean,
+    fullName?: string,
+    avatarUrl?: string | null
+  ) => Promise<string | null>;
   onStartDemo: () => Promise<void>;
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({ onSignIn, onStartDemo }) => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [signUpMode, setSignUpMode] = useState(false);
+  const [fullName, setFullName] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const openAuthModal = (createMode: boolean) => {
     setSignUpMode(createMode);
@@ -33,7 +48,13 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSignIn, onStartDemo }) => 
 
   useEffect(() => {
     if (!authModalOpen) return;
-    const t = setTimeout(() => emailRef.current?.focus(), 40);
+    const t = setTimeout(() => {
+      if (signUpMode) {
+        nameRef.current?.focus();
+      } else {
+        emailRef.current?.focus();
+      }
+    }, 40);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setAuthModalOpen(false);
     };
@@ -42,17 +63,44 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSignIn, onStartDemo }) => 
       clearTimeout(t);
       window.removeEventListener('keydown', onKey);
     };
-  }, [authModalOpen]);
+  }, [authModalOpen, signUpMode]);
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const processed = await processAvatarFile(file);
+      setAvatarUrl(processed);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid profile image.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    if (signUpMode) {
+      const nameCheck = validateProfileName(fullName);
+      if (!nameCheck.ok) {
+        setErrorMsg(nameCheck.error || 'Please enter your name.');
+        nameRef.current?.focus();
+        return;
+      }
+    }
     if (!email.trim() || password.length < 6) {
       setErrorMsg('Enter an email and a password of at least 6 characters.');
       return;
     }
     setBusy(true);
-    const err = await onSignIn(email.trim(), password, signUpMode);
+    const err = await onSignIn(
+      email.trim(),
+      password,
+      signUpMode,
+      signUpMode ? fullName.trim().replace(/\s+/g, ' ') : undefined,
+      signUpMode ? avatarUrl : undefined
+    );
     setBusy(false);
     if (err) setErrorMsg(err);
   };
@@ -448,6 +496,66 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSignIn, onStartDemo }) => 
             )}
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+              {signUpMode && (
+                <>
+                  <div className="flex items-center gap-3 p-3 rounded-xl bg-[#f8f9fc] border border-[#e7ebf3]">
+                    <Avatar name={fullName || email || 'V'} src={avatarUrl} size="lg" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-bold text-[#101828]">Profile photo</div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        <button
+                          type="button"
+                          onClick={() => avatarInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#d5dcec] bg-white hover:border-[#a5b4fc] text-[11px] font-bold text-[#101828] cursor-pointer"
+                        >
+                          <Camera className="w-3 h-3 text-[#4f46e5]" aria-hidden="true" />
+                          <span>{avatarUrl ? 'Change' : 'Upload photo'}</span>
+                        </button>
+                        {avatarUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setAvatarUrl(null)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#e7ebf3] bg-white text-[11px] font-bold text-[#d92d20] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      ref={avatarInputRef}
+                      id="auth-avatar-input"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      aria-label="Upload profile photo"
+                      className="hidden"
+                      onChange={(e) => void handleAvatarUpload(e)}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-full-name"
+                      className="block text-xs font-semibold text-[#475467] mb-1.5"
+                    >
+                      Your name <span className="text-[#d92d20]">*</span>
+                    </label>
+                    <input
+                      ref={nameRef}
+                      id="auth-full-name"
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      maxLength={60}
+                      placeholder="e.g. Satish Kumar"
+                      autoComplete="name"
+                      className="w-full px-3.5 py-2.5 bg-[#f9fafc] border border-[#e5e9f2] rounded-xl text-sm text-[#101828] focus:outline-none focus:bg-white focus:border-[#a5b4fc] focus:ring-4 focus:ring-[#6366f1]/15"
+                    />
+                  </div>
+                </>
+              )}
+
               <div>
                 <label
                   htmlFor="auth-email"

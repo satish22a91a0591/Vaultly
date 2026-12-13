@@ -115,10 +115,22 @@ async function ensureDemoSeeded(): Promise<{
   entries: LedgerEntry[];
   docs: VaultDocument[];
   blobs: Record<string, string>;
-  meta: { vault_salt: string; vault_wrapped_key: string; vault_code: string };
+  meta: {
+    vault_salt: string;
+    vault_wrapped_key: string;
+    vault_code: string;
+    display_name?: string;
+    avatar_url?: string | null;
+  };
 }> {
   const metaRaw = localStorage.getItem(DEMO_STORAGE_META);
-  let meta: { vault_salt: string; vault_wrapped_key: string; vault_code: string };
+  let meta: {
+    vault_salt: string;
+    vault_wrapped_key: string;
+    vault_code: string;
+    display_name?: string;
+    avatar_url?: string | null;
+  };
   let masterKey: CryptoKey;
 
   if (!metaRaw) {
@@ -130,6 +142,8 @@ async function ensureDemoSeeded(): Promise<{
       vault_salt: salt,
       vault_wrapped_key: wrapped,
       vault_code: 'VLT-DEMO-1001',
+      display_name: 'Demo Vault',
+      avatar_url: null,
     };
     localStorage.setItem(DEMO_STORAGE_META, JSON.stringify(meta));
   } else {
@@ -138,6 +152,8 @@ async function ensureDemoSeeded(): Promise<{
       vault_salt: parsed.vault_salt,
       vault_wrapped_key: parsed.vault_wrapped_key,
       vault_code: parsed.vault_code || 'VLT-DEMO-1001',
+      display_name: parsed.display_name || 'Demo Vault',
+      avatar_url: parsed.avatar_url || null,
     };
     const pwKey = await derivePasswordKey(DEMO_DEFAULT_PASS, meta.vault_salt);
     masterKey = await unwrapVaultKey(meta.vault_wrapped_key, pwKey);
@@ -328,9 +344,17 @@ function buildVaultUser(
     typeof meta.vault_code === 'string' && meta.vault_code
       ? meta.vault_code
       : deriveDeterministicVaultCode(id || email);
+  const displayName =
+    typeof meta.display_name === 'string' && meta.display_name.trim()
+      ? meta.display_name.trim()
+      : email.split('@')[0] || 'Vaultly User';
+  const avatarUrl =
+    typeof meta.avatar_url === 'string' && meta.avatar_url ? meta.avatar_url : null;
   return {
     id,
     email,
+    display_name: displayName,
+    avatar_url: avatarUrl,
     vault_code: vaultCode,
     user_metadata: {
       ...meta,
@@ -388,7 +412,30 @@ export const vaultApi = {
     }
   },
 
-  async startLocalUserSession(email: string, password: string): Promise<{
+  saveDemoProfile(displayName: string, avatarUrl: string | null): void {
+    const raw = localStorage.getItem(DEMO_STORAGE_META);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      localStorage.setItem(
+        DEMO_STORAGE_META,
+        JSON.stringify({
+          ...parsed,
+          display_name: displayName,
+          avatar_url: avatarUrl,
+        })
+      );
+    } catch {
+      // Ignore malformed local demo meta
+    }
+  },
+
+  async startLocalUserSession(
+    email: string,
+    password: string,
+    fullName?: string,
+    avatarUrl?: string | null
+  ): Promise<{
     user: VaultUser;
     keys: VaultKeys;
   }> {
@@ -413,10 +460,17 @@ export const vaultApi = {
     const masterKey = await generateVaultMasterKey();
     const wrapped = await wrapVaultKey(masterKey, pwKey);
     const vaultCode = deriveDeterministicVaultCode(cleanEmail);
+    const displayName =
+      fullName?.trim() ||
+      (cleanEmail === 'partner@vaultly.app'
+        ? 'Partner Desk'
+        : cleanEmail.split('@')[0] || 'Vaultly User');
     const meta = {
       vault_salt: salt,
       vault_wrapped_key: wrapped,
       vault_code: vaultCode,
+      display_name: displayName,
+      avatar_url: avatarUrl || null,
     };
     const localId =
       cleanEmail === 'partner@vaultly.app' ? 'partner-user' : `local-${vaultCode}`;
@@ -429,7 +483,9 @@ export const vaultApi = {
   async signIn(
     email: string,
     password: string,
-    signUp: boolean
+    signUp: boolean,
+    fullName?: string,
+    avatarUrl?: string | null
   ): Promise<{ user?: VaultUser; notice?: string; error?: string }> {
     if (!isSupabaseConfigured) {
       return {
@@ -438,11 +494,24 @@ export const vaultApi = {
     }
     const sb = getSupabase();
     const vaultCode = generateRandomVaultCode();
+    const cleanName = fullName?.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const signUpData: Record<string, unknown> = { vault_code: vaultCode };
+    if (cleanName) signUpData.display_name = cleanName;
+
+    if (signUp && avatarUrl) {
+      try {
+        localStorage.setItem(`vaultly_pending_avatar_${cleanEmail}`, avatarUrl);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
     const res = signUp
       ? await sb.auth.signUp({
           email,
           password,
-          options: { data: { vault_code: vaultCode } },
+          options: { data: signUpData },
         })
       : await sb.auth.signInWithPassword({ email, password });
 
@@ -453,6 +522,9 @@ export const vaultApi = {
     const u = res.data.session.user;
     const meta = (u.user_metadata as Record<string, unknown>) || {};
     const built = buildVaultUser(u.id, u.email || email, meta);
+    if (signUp && avatarUrl) {
+      built.avatar_url = avatarUrl;
+    }
     if (!meta.vault_code) {
       await sb.auth.updateUser({ data: { ...meta, vault_code: built.vault_code } });
     }

@@ -13,21 +13,59 @@ export const chatApi = {
   async initSession(user: VaultUser, useSupabase: boolean): Promise<ChatSessionInfo> {
     if (useSupabase) {
       const sb = getSupabase();
-      const displayName = user.email.split('@')[0] || 'Vaultly User';
-      const existing = await sb
+      const displayName = user.display_name || user.email.split('@')[0] || 'Vaultly User';
+      const pendingKey = `vaultly_pending_avatar_${user.email.trim().toLowerCase()}`;
+      let pendingAvatar: string | null = null;
+      try {
+        pendingAvatar = localStorage.getItem(pendingKey);
+      } catch {
+        pendingAvatar = null;
+      }
+
+      const existingWithAvatar = await sb
         .from('profiles')
-        .select('id, vault_code, display_name')
+        .select('id, vault_code, display_name, avatar_url')
         .eq('id', user.id)
         .maybeSingle();
 
-      if (existing.error) {
-        throw new Error(getMigrationHint(existing.error.message));
+      let existingData: ChatProfile | null = (existingWithAvatar.data as ChatProfile | null) ?? null;
+      let existingError = existingWithAvatar.error;
+
+      if (existingError && /avatar_url/i.test(existingError.message)) {
+        const fallback = await sb
+          .from('profiles')
+          .select('id, vault_code, display_name')
+          .eq('id', user.id)
+          .maybeSingle();
+        existingData = (fallback.data as ChatProfile | null) ?? null;
+        existingError = fallback.error;
       }
 
-      if (existing.data) {
+      if (existingError) {
+        throw new Error(getMigrationHint(existingError.message));
+      }
+
+      const desiredAvatar = user.avatar_url || pendingAvatar || null;
+
+      if (existingData) {
+        let finalAvatar = existingData.avatar_url ?? null;
+        if (!finalAvatar && desiredAvatar) {
+          await sb.from('profiles').update({ avatar_url: desiredAvatar }).eq('id', user.id);
+          finalAvatar = desiredAvatar;
+        }
+        if (pendingAvatar) {
+          try {
+            localStorage.removeItem(pendingKey);
+          } catch {
+            // Ignore
+          }
+        }
         return {
           token: null,
-          profile: existing.data as ChatProfile,
+          profile: {
+            ...existingData,
+            avatar_url: finalAvatar,
+          },
         };
       }
 
@@ -35,10 +73,28 @@ export const chatApi = {
         id: user.id,
         vault_code: user.vault_code,
         display_name: displayName,
+        avatar_url: desiredAvatar,
       };
-      const up = await sb.from('profiles').upsert(payload, { onConflict: 'id' });
+      let up = await sb.from('profiles').upsert(payload, { onConflict: 'id' });
+      if (up.error && /avatar_url/i.test(up.error.message)) {
+        up = await sb.from('profiles').upsert(
+          {
+            id: user.id,
+            vault_code: user.vault_code,
+            display_name: displayName,
+          },
+          { onConflict: 'id' }
+        );
+      }
       if (up.error) {
         throw new Error(getMigrationHint(up.error.message));
+      }
+      if (pendingAvatar) {
+        try {
+          localStorage.removeItem(pendingKey);
+        } catch {
+          // Ignore
+        }
       }
       return { token: null, profile: payload };
     }
@@ -48,7 +104,8 @@ export const chatApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         email: user.email,
-        displayName: user.email.split('@')[0] || 'Vaultly User',
+        displayName: user.display_name || user.email.split('@')[0] || 'Vaultly User',
+        avatarUrl: user.avatar_url || undefined,
       }),
     });
     const data = await res.json();
@@ -67,14 +124,25 @@ export const chatApi = {
     const code = normalizeVaultCode(rawCode);
     if (useSupabase) {
       const sb = getSupabase();
-      const res = await sb
+      const resWithAvatar = await sb
         .from('profiles')
-        .select('id, vault_code, display_name')
+        .select('id, vault_code, display_name, avatar_url')
         .eq('vault_code', code)
         .maybeSingle();
-      if (res.error) throw new Error(getMigrationHint(res.error.message));
-      if (!res.data) throw new Error(`No user found with Vault ID ${code}.`);
-      return res.data as ChatProfile;
+      let foundProfile = (resWithAvatar.data as ChatProfile | null) ?? null;
+      let lookupErr = resWithAvatar.error;
+      if (lookupErr && /avatar_url/i.test(lookupErr.message)) {
+        const fallback = await sb
+          .from('profiles')
+          .select('id, vault_code, display_name')
+          .eq('vault_code', code)
+          .maybeSingle();
+        foundProfile = (fallback.data as ChatProfile | null) ?? null;
+        lookupErr = fallback.error;
+      }
+      if (lookupErr) throw new Error(getMigrationHint(lookupErr.message));
+      if (!foundProfile) throw new Error(`No user found with Vault ID ${code}.`);
+      return foundProfile;
     }
 
     const res = await fetch(`/api/chat/lookup?code=${encodeURIComponent(code)}`, {
@@ -110,12 +178,22 @@ export const chatApi = {
 
       const profiles: Record<string, ChatProfile> = {};
       if (userIds.length > 0) {
-        const profRes = await sb
+        const profWithAvatar = await sb
           .from('profiles')
-          .select('id, vault_code, display_name')
+          .select('id, vault_code, display_name, avatar_url')
           .in('id', userIds);
-        if (!profRes.error && profRes.data) {
-          for (const p of profRes.data as ChatProfile[]) {
+        let profData = (profWithAvatar.data as ChatProfile[] | null) ?? null;
+        let profErr = profWithAvatar.error;
+        if (profErr && /avatar_url/i.test(profErr.message)) {
+          const fallback = await sb
+            .from('profiles')
+            .select('id, vault_code, display_name')
+            .in('id', userIds);
+          profData = (fallback.data as ChatProfile[] | null) ?? null;
+          profErr = fallback.error;
+        }
+        if (!profErr && profData) {
+          for (const p of profData) {
             profiles[p.id] = p;
           }
         }
@@ -305,32 +383,56 @@ export const chatApi = {
         throw new Error(`Vault ID ${nextCode} is already taken. Choose another.`);
       }
 
-      const displayName = user.email.split('@')[0] || 'Vaultly User';
-      const up = await sb
+      const displayName = user.display_name || user.email.split('@')[0] || 'Vaultly User';
+      const upWithAvatar = await sb
         .from('profiles')
         .upsert(
           {
             id: user.id,
             vault_code: nextCode,
             display_name: displayName,
+            avatar_url: user.avatar_url ?? null,
           },
           { onConflict: 'id' }
         )
-        .select('id, vault_code, display_name')
+        .select('id, vault_code, display_name, avatar_url')
         .single();
 
-      if (up.error) {
-        if (/duplicate|unique|23505/i.test(up.error.message)) {
+      let savedProfile = (upWithAvatar.data as ChatProfile | null) ?? null;
+      let upErr = upWithAvatar.error;
+
+      if (upErr && /avatar_url/i.test(upErr.message)) {
+        const fallback = await sb
+          .from('profiles')
+          .upsert(
+            {
+              id: user.id,
+              vault_code: nextCode,
+              display_name: displayName,
+            },
+            { onConflict: 'id' }
+          )
+          .select('id, vault_code, display_name')
+          .single();
+        savedProfile = (fallback.data as ChatProfile | null) ?? null;
+        upErr = fallback.error;
+      }
+
+      if (upErr) {
+        if (/duplicate|unique|23505/i.test(upErr.message)) {
           throw new Error(`Vault ID ${nextCode} is already taken. Choose another.`);
         }
-        throw new Error(getMigrationHint(up.error.message));
+        throw new Error(getMigrationHint(upErr.message));
       }
 
       await sb.auth.updateUser({
         data: { ...(user.user_metadata || {}), vault_code: nextCode },
       });
 
-      return up.data as ChatProfile;
+      return {
+        ...(savedProfile as ChatProfile),
+        avatar_url: savedProfile?.avatar_url ?? user.avatar_url ?? null,
+      };
     }
 
     const res = await fetch('/api/chat/profile/vault-code', {
@@ -343,6 +445,88 @@ export const chatApi = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not update Vault ID.');
+    return data.profile as ChatProfile;
+  },
+
+  async updateProfile(
+    user: VaultUser,
+    params: { displayName: string; avatarUrl: string | null },
+    token: string | null,
+    useSupabase: boolean
+  ): Promise<ChatProfile> {
+    const cleanName = params.displayName.trim().replace(/\s+/g, ' ');
+    if (cleanName.length < 2 || cleanName.length > 60) {
+      throw new Error('Please enter your name (2–60 characters).');
+    }
+
+    if (useSupabase) {
+      const sb = getSupabase();
+      const upWithAvatar = await sb
+        .from('profiles')
+        .upsert(
+          {
+            id: user.id,
+            vault_code: user.vault_code,
+            display_name: cleanName,
+            avatar_url: params.avatarUrl,
+          },
+          { onConflict: 'id' }
+        )
+        .select('id, vault_code, display_name, avatar_url')
+        .single();
+
+      let saved = (upWithAvatar.data as ChatProfile | null) ?? null;
+      let upErr = upWithAvatar.error;
+
+      if (upErr && /avatar_url/i.test(upErr.message)) {
+        const fallback = await sb
+          .from('profiles')
+          .upsert(
+            {
+              id: user.id,
+              vault_code: user.vault_code,
+              display_name: cleanName,
+            },
+            { onConflict: 'id' }
+          )
+          .select('id, vault_code, display_name')
+          .single();
+        saved = (fallback.data as ChatProfile | null) ?? null;
+        upErr = fallback.error;
+      }
+
+      if (upErr) {
+        throw new Error(getMigrationHint(upErr.message));
+      }
+
+      const nextMeta = { ...(user.user_metadata || {}) };
+      delete nextMeta.avatar_url;
+      await sb.auth.updateUser({
+        data: {
+          ...nextMeta,
+          display_name: cleanName,
+        },
+      });
+
+      return {
+        ...(saved as ChatProfile),
+        avatar_url: saved?.avatar_url ?? params.avatarUrl,
+      };
+    }
+
+    const res = await fetch('/api/chat/profile', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token || ''}`,
+      },
+      body: JSON.stringify({
+        displayName: cleanName,
+        avatarUrl: params.avatarUrl,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not update profile.');
     return data.profile as ChatProfile;
   },
 

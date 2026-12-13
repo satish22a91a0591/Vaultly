@@ -27,6 +27,7 @@ import {
   normalizeVaultCode,
   parseChatMessageBody,
 } from '../utils/vaultId';
+import { Avatar } from './Avatar';
 import { ShareDocumentModal } from './ShareDocumentModal';
 
 interface ChatViewProps {
@@ -56,6 +57,7 @@ interface ChatViewProps {
   onViewAttachment: (attachment: ChatAttachment) => Promise<void>;
   onDownloadAttachment: (attachment: ChatAttachment) => Promise<void>;
   onUpdateVaultCode: (newCode: string) => Promise<{ ok: boolean; error?: string }>;
+  onOpenProfile: () => void;
   onMarkPartnerRead: (partnerId: string, upToIso: string) => void;
   onMarkPartnerUnread: (partnerId: string) => void;
 }
@@ -77,6 +79,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onViewAttachment,
   onDownloadAttachment,
   onUpdateVaultCode,
+  onOpenProfile,
   onMarkPartnerRead,
   onMarkPartnerUnread,
 }) => {
@@ -143,6 +146,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         id: activeConversation.partnerId,
         vault_code: activeConversation.partnerCode,
         display_name: activeConversation.partnerName,
+        avatar_url: activeConversation.partnerAvatar ?? null,
       };
     }
     if (pendingPartner && pendingPartner.id === selectedPartnerId) {
@@ -269,13 +273,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     <div className="space-y-4">
       {/* Identity & New Conversation Bar */}
       <div className="bg-white border border-[#edf0f7] rounded-2xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(16,24,40,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
-            Your unique Vault ID
-          </div>
+        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+          <Avatar name={user.display_name || user.email} src={user.avatar_url} size="lg" />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-extrabold text-[#101828] truncate">
+                {user.display_name}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="text-xs font-bold text-[#4149c8] hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Edit profile
+              </button>
+            </div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085] mt-0.5">
+              Your unique Vault ID
+            </div>
 
-          {!editingId ? (
-            <div className="flex flex-wrap items-center gap-2 mt-1">
+            {!editingId ? (
+              <div className="flex flex-wrap items-center gap-2 mt-1">
               <code className="font-mono-num text-sm sm:text-base font-bold text-[#101828] bg-[#f4f6fb] border border-[#e5e9f2] px-3 py-1 rounded-lg">
                 {user.vault_code}
               </code>
@@ -358,6 +376,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {editIdError}
             </p>
           )}
+          </div>
         </div>
 
         <form onSubmit={handleStartChat} className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -419,21 +438,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedPartnerId(pendingPartner.id)}
-                  className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
+                  className={`w-full text-left px-4 py-3.5 transition cursor-pointer flex items-start gap-3 ${
                     selectedPartnerId === pendingPartner.id
                       ? 'bg-[#eef2ff]'
                       : 'hover:bg-[#fafbff]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#101828] truncate">
-                      {pendingPartner.display_name}
-                    </span>
-                    <span className="font-mono-num text-[11px] text-[#4149c8] font-semibold">
-                      {pendingPartner.vault_code}
-                    </span>
+                  <Avatar
+                    name={pendingPartner.display_name}
+                    src={pendingPartner.avatar_url}
+                    size="md"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-[#101828] truncate">
+                        {pendingPartner.display_name}
+                      </span>
+                      <span className="font-mono-num text-[11px] text-[#4149c8] font-semibold shrink-0">
+                        {pendingPartner.vault_code}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#667085] mt-0.5 truncate">New conversation</div>
                   </div>
-                  <div className="text-xs text-[#667085] mt-0.5 truncate">New conversation</div>
                 </button>
               )}
 
@@ -453,7 +479,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="button"
                     onClick={() => handleSelectConversation(convo.partnerId, convo.lastMessageAt)}
                     data-unread={isUnread ? 'true' : 'false'}
-                    className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
+                    className={`w-full text-left px-4 py-3.5 transition cursor-pointer flex items-start gap-3 ${
                       isActive
                         ? 'bg-[#eef2ff]'
                         : isUnread
@@ -461,43 +487,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           : 'hover:bg-[#fafbff]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-sm truncate ${
-                          isUnread
-                            ? 'font-extrabold text-[#101828]'
-                            : 'font-semibold text-[#101828]'
-                        }`}
-                      >
-                        {convo.partnerName}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isUnread && (
-                          <span
-                            aria-label={`${convo.unreadCount} unread messages`}
-                            className="px-1.5 min-w-[20px] h-5 rounded-md bg-[#4f46e5] text-white text-[11px] font-bold grid place-items-center tabular-nums"
-                          >
-                            {convo.unreadCount}
-                          </span>
-                        )}
+                    <Avatar name={convo.partnerName} src={convo.partnerAvatar} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
                         <span
-                          className={`text-[11px] font-semibold ${
-                            isOnline ? 'text-[#079455]' : 'text-[#667085]'
+                          className={`text-sm truncate ${
+                            isUnread
+                              ? 'font-extrabold text-[#101828]'
+                              : 'font-semibold text-[#101828]'
                           }`}
                         >
-                          {isOnline ? 'Online' : 'Offline'}
+                          {convo.partnerName}
                         </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isUnread && (
+                            <span
+                              aria-label={`${convo.unreadCount} unread messages`}
+                              className="px-1.5 min-w-[20px] h-5 rounded-md bg-[#4f46e5] text-white text-[11px] font-bold grid place-items-center tabular-nums"
+                            >
+                              {convo.unreadCount}
+                            </span>
+                          )}
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              isOnline ? 'text-[#079455]' : 'text-[#667085]'
+                            }`}
+                          >
+                            {isOnline ? 'Online' : 'Offline'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="font-mono-num text-[11px] text-[#4149c8] mt-0.5">
-                      {convo.partnerCode}
-                    </div>
-                    <div
-                      className={`text-xs mt-1 truncate ${
-                        isUnread ? 'font-bold text-[#101828]' : 'font-normal text-[#667085]'
-                      }`}
-                    >
-                      {convo.lastMessage}
+                      <div className="font-mono-num text-[11px] text-[#4149c8] mt-0.5 truncate">
+                        {convo.partnerCode}
+                      </div>
+                      <div
+                        className={`text-xs mt-1 truncate ${
+                          isUnread ? 'font-bold text-[#101828]' : 'font-normal text-[#667085]'
+                        }`}
+                      >
+                        {convo.lastMessage}
+                      </div>
                     </div>
                   </button>
                 );
@@ -511,26 +540,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {activePartner ? (
             <>
               <div className="px-5 py-3.5 border-b border-[#edf0f7] flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-[#101828] truncate">
-                    {activePartner.display_name}
-                  </div>
-                  <div className="text-xs text-[#667085] flex items-center gap-2 mt-0.5">
-                    <code className="font-mono-num text-[#4149c8] font-semibold">
-                      {activePartner.vault_code}
-                    </code>
-                    <span aria-hidden="true">·</span>
-                    <span
-                      className={
-                        onlineCodes.includes(activePartner.vault_code)
-                          ? 'text-[#079455] font-semibold'
-                          : 'text-[#667085]'
-                      }
-                    >
-                      {onlineCodes.includes(activePartner.vault_code)
-                        ? 'Online now'
-                        : 'Offline (delivered when connected)'}
-                    </span>
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar
+                    name={activePartner.display_name}
+                    src={activePartner.avatar_url}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-[#101828] truncate">
+                      {activePartner.display_name}
+                    </div>
+                    <div className="text-xs text-[#667085] flex items-center gap-2 mt-0.5">
+                      <code className="font-mono-num text-[#4149c8] font-semibold">
+                        {activePartner.vault_code}
+                      </code>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          onlineCodes.includes(activePartner.vault_code)
+                            ? 'text-[#079455] font-semibold'
+                            : 'text-[#667085]'
+                        }
+                      >
+                        {onlineCodes.includes(activePartner.vault_code)
+                          ? 'Online now'
+                          : 'Offline (delivered when connected)'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 

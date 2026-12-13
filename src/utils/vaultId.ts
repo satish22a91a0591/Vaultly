@@ -108,6 +108,41 @@ export function countUnreadForPartner(
   return count;
 }
 
+export function getInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'V';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function validateProfileName(input: string): {
+  ok: boolean;
+  value: string;
+  error?: string;
+} {
+  const cleaned = String(input || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (cleaned.length < 2) {
+    return {
+      ok: false,
+      value: cleaned,
+      error: 'Please enter your name (at least 2 characters).',
+    };
+  }
+  if (cleaned.length > 60) {
+    return {
+      ok: false,
+      value: cleaned.slice(0, 60),
+      error: 'Name must be 60 characters or fewer.',
+    };
+  }
+  return { ok: true, value: cleaned };
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -219,6 +254,7 @@ export function groupConversations(
         partnerId,
         partnerCode,
         partnerName: displayName,
+        partnerAvatar: partnerProfile?.avatar_url || null,
         lastMessage: formatMessagePreview(msg.body),
         lastMessageAt: msg.created_at,
         unreadCount: 0,
@@ -226,6 +262,9 @@ export function groupConversations(
       });
     } else {
       existing.messages = mergeUniqueMessages(existing.messages, msg);
+      if (partnerProfile?.avatar_url !== undefined) {
+        existing.partnerAvatar = partnerProfile.avatar_url || null;
+      }
       const latest = existing.messages[existing.messages.length - 1];
       existing.lastMessage = formatMessagePreview(latest.body);
       existing.lastMessageAt = latest.created_at;

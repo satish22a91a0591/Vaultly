@@ -28,11 +28,15 @@ export interface VaultDocument {
 export interface VaultUser {
   id: string;
   email: string;
+  display_name: string;
+  avatar_url?: string | null;
   vault_code: string;
   user_metadata: {
     vault_salt?: string;
     vault_wrapped_key?: string;
     vault_code?: string;
+    display_name?: string;
+    avatar_url?: string | null;
     [key: string]: unknown;
   };
 }
@@ -41,6 +45,7 @@ export interface ChatProfile {
   id: string;
   vault_code: string;
   display_name: string;
+  avatar_url?: string | null;
   email?: string;
 }
 
@@ -66,6 +71,7 @@ export interface ChatMessage {
 export interface ChatConversation {
   partnerCode: string;
   partnerName: string;
+  partnerAvatar?: string | null;
   partnerId: string;
   lastMessage: string;
   lastMessageAt: string;

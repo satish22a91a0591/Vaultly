@@ -8,20 +8,25 @@ import {
   ListOrdered,
   LogOut,
   MessageSquare,
+  Pencil,
   Users,
   X,
 } from 'lucide-react';
 import type { PageId } from '../types/vaultly';
+import { Avatar } from './Avatar';
 
 interface SidebarProps {
   open: boolean;
   activePage: PageId;
+  displayName: string;
+  avatarUrl?: string | null;
   userEmail: string;
   vaultCode: string;
   isDemo: boolean;
   unreadChatCount?: number;
   onClose: () => void;
   onNavigate: (page: PageId) => void;
+  onOpenProfile: () => void;
   onSignOut: () => void;
 }
 
@@ -41,12 +46,15 @@ const NAV_ITEMS: Array<{
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
   activePage,
+  displayName,
+  avatarUrl,
   userEmail,
   vaultCode,
   isDemo,
   unreadChatCount = 0,
   onClose,
   onNavigate,
+  onOpenProfile,
   onSignOut,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -138,8 +146,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </nav>
         </div>
 
-        <div className="pt-4 border-t border-white/10 text-xs text-[#8b96ad] space-y-2">
-          <div className="truncate font-medium text-[#cbd5e1]">{userEmail}</div>
+        <div className="pt-4 border-t border-white/10 text-xs text-[#8b96ad] space-y-2.5">
+          <div className="flex items-center gap-2.5">
+            <Avatar name={displayName || userEmail} src={avatarUrl} size="md" darkSurface />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white truncate">
+                {displayName || 'Vaultly User'}
+              </div>
+              <div className="truncate text-[11px] text-[#94a3b8]">{userEmail}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenProfile();
+              }}
+              aria-label="Edit profile"
+              title="Edit profile"
+              className="p-1.5 rounded-lg text-[#cbd5e1] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
           <div className="flex items-center justify-between gap-2 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5">
             <div className="min-w-0">
               <div className="text-[10px] uppercase tracking-wider text-[#94a3b8]">Vault ID</div>

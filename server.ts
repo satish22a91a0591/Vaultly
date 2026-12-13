@@ -9,6 +9,7 @@ interface ServerProfile {
   id: string;
   email: string;
   display_name: string;
+  avatar_url: string | null;
   vault_code: string;
 }
 
@@ -100,17 +101,28 @@ const messages: ServerChatMessage[] = [];
 const attachmentsById = new Map<string, ServerAttachment>();
 const socketsByUserId = new Map<string, Set<WebSocket>>();
 
+function toPublicProfile(p: ServerProfile) {
+  return {
+    id: p.id,
+    vault_code: p.vault_code,
+    display_name: p.display_name,
+    avatar_url: p.avatar_url,
+  };
+}
+
 function seedServerProfiles() {
   const demo: ServerProfile = {
     id: 'demo-user',
     email: 'demo@vaultly.app',
     display_name: 'Demo Vault',
+    avatar_url: null,
     vault_code: 'VLT-DEMO-1001',
   };
   const partner: ServerProfile = {
     id: 'partner-user',
     email: 'partner@vaultly.app',
     display_name: 'Partner Desk',
+    avatar_url: null,
     vault_code: 'VLT-PART-2002',
   };
   profilesByEmail.set(demo.email, demo);
@@ -133,10 +145,32 @@ function seedServerProfiles() {
 
 seedServerProfiles();
 
-function getOrCreateProfile(email: string, displayName?: string): ServerProfile {
+function getOrCreateProfile(
+  email: string,
+  displayName?: string,
+  avatarUrl?: string | null
+): ServerProfile {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const existing = profilesByEmail.get(cleanEmail);
-  if (existing) return existing;
+  if (existing) {
+    const isSeedDefaultDemo =
+      existing.id === 'demo-user' && existing.display_name === 'Demo Vault' && !existing.avatar_url;
+    if (
+      displayName &&
+      displayName.trim().length >= 2 &&
+      ((existing.id !== 'demo-user' && existing.id !== 'partner-user') ||
+        (isSeedDefaultDemo && displayName.trim() !== 'Demo Vault'))
+    ) {
+      existing.display_name = displayName.trim().slice(0, 60);
+    }
+    if (
+      avatarUrl !== undefined &&
+      ((existing.id !== 'demo-user' && existing.id !== 'partner-user') || isSeedDefaultDemo)
+    ) {
+      existing.avatar_url = avatarUrl;
+    }
+    return existing;
+  }
 
   let code = deriveVaultCode(cleanEmail);
   while (profilesByCode.has(code)) {
@@ -148,7 +182,10 @@ function getOrCreateProfile(email: string, displayName?: string): ServerProfile 
     id: crypto.randomUUID(),
     email: cleanEmail,
     display_name:
-      String(displayName || '').trim() || cleanEmail.split('@')[0] || 'Vaultly User',
+      String(displayName || '').trim().slice(0, 60) ||
+      cleanEmail.split('@')[0] ||
+      'Vaultly User',
+    avatar_url: avatarUrl || null,
     vault_code: code,
   };
   profilesByEmail.set(cleanEmail, profile);
@@ -216,14 +253,20 @@ async function startServer() {
   app.post('/api/chat/session', (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const displayName = String(req.body?.displayName || '').trim();
+    const avatarUrl =
+      typeof req.body?.avatarUrl === 'string' &&
+      /^data:image\/(jpeg|png|webp|gif);base64,/i.test(req.body.avatarUrl) &&
+      req.body.avatarUrl.length <= 450000
+        ? req.body.avatarUrl
+        : undefined;
     if (!email || !email.includes('@')) {
       res.status(400).json({ error: 'Valid email is required.' });
       return;
     }
-    const profile = getOrCreateProfile(email, displayName);
+    const profile = getOrCreateProfile(email, displayName, avatarUrl);
     const token = crypto.randomBytes(32).toString('hex');
     sessionsByToken.set(token, profile);
-    res.json({ token, profile });
+    res.json({ token, profile: toPublicProfile(profile) });
   });
 
   app.get('/api/chat/lookup', requireBearerAuth, (req: AuthedRequest, res) => {
@@ -238,12 +281,51 @@ async function startServer() {
       return;
     }
     res.json({
-      profile: {
-        id: found.id,
-        vault_code: found.vault_code,
-        display_name: found.display_name,
-      },
+      profile: toPublicProfile(found),
     });
+  });
+
+  app.patch('/api/chat/profile', requireBearerAuth, (req: AuthedRequest, res) => {
+    const me = req.vaultUser!;
+    const rawName = String(req.body?.displayName || '')
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (rawName.length < 2 || rawName.length > 60) {
+      res.status(400).json({ error: 'Name must be between 2 and 60 characters.' });
+      return;
+    }
+
+    let nextAvatar = me.avatar_url;
+    if (req.body?.avatarUrl === null) {
+      nextAvatar = null;
+    } else if (typeof req.body?.avatarUrl === 'string') {
+      if (
+        !/^data:image\/(jpeg|png|webp|gif);base64,/i.test(req.body.avatarUrl) ||
+        req.body.avatarUrl.length > 450000
+      ) {
+        res.status(400).json({ error: 'Invalid profile photo format or size.' });
+        return;
+      }
+      nextAvatar = req.body.avatarUrl;
+    }
+
+    me.display_name = rawName;
+    me.avatar_url = nextAvatar;
+
+    const publicProfile = toPublicProfile(me);
+    const updateEvent = JSON.stringify({
+      type: 'profile:update',
+      profile: publicProfile,
+    });
+    for (const set of socketsByUserId.values()) {
+      for (const ws of set) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(updateEvent);
+        }
+      }
+    }
+
+    res.json({ profile: publicProfile });
   });
 
   app.patch('/api/chat/profile/vault-code', requireBearerAuth, (req: AuthedRequest, res) => {
@@ -273,11 +355,7 @@ async function startServer() {
         if (m.recipient_id === me.id) m.recipient_code = nextCode;
       }
 
-      const publicProfile = {
-        id: me.id,
-        vault_code: me.vault_code,
-        display_name: me.display_name,
-      };
+      const publicProfile = toPublicProfile(me);
       const updateEvent = JSON.stringify({
         type: 'profile:update',
         profile: publicProfile,
@@ -293,11 +371,7 @@ async function startServer() {
     }
 
     res.json({
-      profile: {
-        id: me.id,
-        vault_code: me.vault_code,
-        display_name: me.display_name,
-      },
+      profile: toPublicProfile(me),
     });
   });
 
@@ -360,20 +434,13 @@ async function startServer() {
     const me = req.vaultUser!;
     const mine = messages.filter((m) => m.sender_id === me.id || m.recipient_id === me.id);
 
-    const participantProfiles: Record<
-      string,
-      { id: string; vault_code: string; display_name: string }
-    > = {};
+    const participantProfiles: Record<string, ReturnType<typeof toPublicProfile>> = {};
 
     for (const msg of mine) {
       for (const pid of [msg.sender_id, msg.recipient_id]) {
         const p = profilesById.get(pid);
         if (p) {
-          participantProfiles[p.id] = {
-            id: p.id,
-            vault_code: p.vault_code,
-            display_name: p.display_name,
-          };
+          participantProfiles[p.id] = toPublicProfile(p);
         }
       }
     }
@@ -423,16 +490,8 @@ async function startServer() {
       type: 'chat:message',
       message: msg,
       profiles: {
-        [sender.id]: {
-          id: sender.id,
-          vault_code: sender.vault_code,
-          display_name: sender.display_name,
-        },
-        [recipient.id]: {
-          id: recipient.id,
-          vault_code: recipient.vault_code,
-          display_name: recipient.display_name,
-        },
+        [sender.id]: toPublicProfile(sender),
+        [recipient.id]: toPublicProfile(recipient),
       },
     };
 

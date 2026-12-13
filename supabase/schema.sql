@@ -46,11 +46,13 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   vault_code text,
   display_name text,
+  avatar_url text,
   created_at timestamptz not null default now()
 );
 
 alter table public.profiles add column if not exists vault_code text;
 alter table public.profiles add column if not exists display_name text;
+alter table public.profiles add column if not exists avatar_url text;
 alter table public.profiles add column if not exists created_at timestamptz not null default now();
 
 do $$
@@ -70,7 +72,11 @@ select
     nullif(u.raw_user_meta_data->>'vault_code', ''),
     'VLT-' || upper(substr(replace(u.id::text, '-', ''), 1, 4) || '-' || substr(replace(u.id::text, '-', ''), 5, 4))
   ),
-  coalesce(nullif(split_part(u.email, '@', 1), ''), 'Vaultly User')
+  coalesce(
+    nullif(u.raw_user_meta_data->>'display_name', ''),
+    nullif(split_part(u.email, '@', 1), ''),
+    'Vaultly User'
+  )
 from auth.users u
 on conflict (id) do update
   set vault_code = coalesce(nullif(public.profiles.vault_code, ''), excluded.vault_code),
